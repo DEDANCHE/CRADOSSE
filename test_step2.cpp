@@ -18,7 +18,7 @@ int main() {
   fx.process(in.data(),out.data(),n);
   fx.setParam(satfx::kDistTone,100);
   fx.setParam(satfx::kCrushRate,100);
-  fx.setParam(satfx::kCrushBits,4);
+  fx.setSceneBits(4);
   fx.process(in.data(),out.data(),n);
   for (float x: out) if (!std::isfinite(x) || x < -1.00001f || x > 1.00001f) return 2;
   fx.reset();

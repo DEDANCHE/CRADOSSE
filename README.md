@@ -109,6 +109,12 @@ Makeup gain affects the wet path only. MIX is normalized.
 
 Requires NTS-3 firmware ≥ 1.0.0 and logue SDK v2.
 
+## Local DSP tests
+
+Run `make test` with a C++11 compiler. The tests cover DSP transitions, stereo
+preservation and crusher crossfades, reset and NaN recovery, the distortion
+high-pass response, and sustained dither beyond eight million quantizer calls.
+
 ## Files
 
 - `header.c` — unit header
