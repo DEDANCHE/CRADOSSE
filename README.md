@@ -1,11 +1,14 @@
 # CRADOSSE v1.20.0 — NTS-3 genericfx
 
-Custom effect unit for the Korg Nu:Tekt NTS-3 kaoss pad kit.  
-logue SDK v2, module `genericfx`.
+Custom `genericfx` effect unit for the Korg Nu:Tekt NTS-3 kaoss pad kit,
+built with logue SDK v2. The installable file is `cradosse.nts3unit`.
+It is a user effect unit, not device firmware or a firmware update.
 
 ## Version
 
 **v1.20.0** (`0x00011400U`)
+
+Developer ID: `DD72` (`0x44443732U`, four ASCII characters).
 
 ## Parameters
 
@@ -101,13 +104,21 @@ COMP controls both threshold and ratio:
 
 Makeup gain affects the wet path only. MIX is normalized.
 
-## Build
+## Build the genericfx unit
 
-1. Copy `header.c`, `unit.cc`, `fx.h`, and `config.mk` into a copy of the official `dummy-genericfx` project.
-2. Replace the placeholder `dev_id` in `header.c` with your own developer ID.
-3. `make` then `make install`.
+1. Copy `header.c`, `unit.cc`, `fx.h`, and `config.mk` into a copy of the official SDK's `platform/nts-3_kaoss/dummy-genericfx` project, keeping its SDK Makefile.
+2. Keep the configured developer ID `DD72` in `header.c` for CRADOSSE builds; use your own developer ID for a separately distributed fork.
+3. Run `make` to compile the unit, then `make install` to place `cradosse.nts3unit` in the SDK project's installation directory.
 
-Requires NTS-3 firmware ≥ 1.0.0 and logue SDK v2.
+The repository's own Makefile runs local DSP tests; it does not build the
+installable unit. The SDK's `make install` prepares the unit file locally;
+it does not transfer it to the device.
+
+Load `cradosse.nts3unit` onto the NTS-3 using the NTS-3 Sound Librarian.
+Do not use a firmware updater or flash the intermediate `.bin` or `.hex` files.
+
+Building requires logue SDK v2 and an ARM cross-compilation toolchain.
+Running the unit requires NTS-3 device firmware ≥ 1.0.0.
 
 ## Local DSP tests
 
