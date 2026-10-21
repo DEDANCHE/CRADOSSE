@@ -87,7 +87,7 @@ class Fx {
     // pré/de-emphasis ~3 kHz shelf léger
     preA_ = 1.f - expf(-2.f * kPi * 3000.f / fs);
     // HP de clarté post-dist ~80 Hz
-    hpA_ = 1.f - expf(-2.f * kPi * 80.f / fs);
+    hpA_ = expf(-2.f * kPi * 80.f / fs);
 
     static const int32_t kDefaults[kNumParams] = {0, 30, 0, 0, 70, 0, 50, 0};
     for (int i = 0; i < kNumParams; ++i) p_[i] = kDefaults[i];
@@ -108,8 +108,11 @@ class Fx {
       preZ_[c] = 0.f;
       deZ_[c] = 0.f;
       hpX1_[c] = hpY1_[c] = 0.f;
+      scX1_[c] = scY1_[c] = 0.f;
+      outDcX_[c] = outDcY_[c] = 0.f;
     }
     env_ = 0.f;
+    rmsEnv_ = 0.f;
     gain_ = 1.f;
     ph_ = 0.f;
     agIn_ = agOut_ = 0.f;
@@ -119,7 +122,7 @@ class Fx {
     pendingType_ = type_;
     crusherPrimed_ = false;
     satFade_ = distFade_ = compFade_ = crushFade_ = 0.f;
-    ditherState_ = 0.f;
+    ditherState_ = 0U;
     tempo_ = 0.f;
     touchEnded_ = false;
     gateEnv_ = 0.f;
@@ -297,8 +300,10 @@ class Fx {
         float cSide = prevHeld_[1] + t * (held_[1] - prevHeld_[1]);
         // crush mix : plus le rate est haut, plus on mélange le side crushé
         const float crushMix = clampf(p_[kCrushRate] * 0.01f, 0.f, 1.f);
-        s0 = mid + crushFade_ * crushMix * (cSide - side) + (cMid - mid) * 0.3f;
-        s1 = mid - crushFade_ * crushMix * (cSide - side) + (cMid - mid) * 0.3f;
+        const float mixedMid = mid + crushFade_ * (cMid - mid) * 0.3f;
+        const float mixedSide = side + crushFade_ * crushMix * (cSide - side);
+        s0 = mixedMid + mixedSide;
+        s1 = mixedMid - mixedSide;
       } else {
         crusherPrimed_ = false;
         ph_ = 0.f;
@@ -430,17 +435,20 @@ class Fx {
     return clampf(hp + fb, -1.2f, 1.2f);
   }
 
+  inline float nextDither() {
+    ditherState_ = ditherState_ * 1664525U + 1013904223U;
+    return (static_cast<float>(ditherState_ >> 8) * (1.f / 16777216.f) - 0.5f) * invLevels_;
+  }
+
   inline float quantizeAsym(float x) {
     // dither + légère asymétrie
-    const float r = (ditherState_ = ditherState_ * 1.00001f + 0.123f);
-    const float d = (r - floorf(r) - 0.5f) * invLevels_;
+    const float d = nextDither();
     const float biased = x + (x >= 0.f ? 0.02f : -0.01f);
     return floorf((biased + d) * levels_ + 0.5f) * invLevels_;
   }
 
   inline float quantizeDither(float x) {
-    const float r = (ditherState_ = ditherState_ * 1.00001f + 0.123f);
-    const float d = (r - floorf(r) - 0.5f) * invLevels_;
+    const float d = nextDither();
     return floorf((x + d) * levels_ + 0.5f) * invLevels_;
   }
 
@@ -557,7 +565,7 @@ class Fx {
   bool crusherPrimed_ = false;
   float held_[2] = {0.f, 0.f}, prevHeld_[2] = {0.f, 0.f};
   float crushFade_ = 0.f;
-  float ditherState_ = 0.f;
+  uint32_t ditherState_ = 0U;
 
   float preA_ = 0.3f;
   float preZ_[2] = {0.f, 0.f}, deZ_[2] = {0.f, 0.f};
