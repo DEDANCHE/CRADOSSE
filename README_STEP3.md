@@ -1,0 +1,118 @@
+# CRADOSSE v1.20.0 — NTS-3 genericfx
+
+Custom effect unit for the Korg Nu:Tekt NTS-3 kaoss pad kit.  
+logue SDK v2, module `genericfx`.
+
+## Version
+
+**v1.20.0** (`0x00011400U`)
+
+## Parameters
+
+**PRESETS** is the first parameter. It shows the current preset name and loads that preset when changed.
+
+| # | Name | Type | Role |
+|---|------|------|------|
+| 0 | **PRESETS** | strings | Preset name |
+| 1 | DRIVE | % | Saturation drive |
+| 2 | TYPE | strings | TUBE / TAPE / TRANS |
+| 3 | DIST | % | Distortion drive |
+| 4 | TONE | % | Distortion tone |
+| 5 | COMP | % | Parallel compression amount (also raises ratio) |
+| 6 | MIX | % | Parallel compression mix |
+| 7 | RATE | % | Sample-rate reduction |
+
+Bit depth is set by the preset and is not a separate parameter.
+
+## How to use presets
+
+- Turn the **PRESETS** parameter to choose a preset.
+- Or **double-tap** the pad (two lifts within ~300 ms) to go to the next preset.
+- You can still tweak any parameter after loading a preset. The next preset change overwrites them.
+
+## Presets (19)
+
+Values are: **DRIVE / TYPE / DIST / TONE / COMP / MIX / RATE / Bits**.
+
+### Clean / soft
+| # | Name | Values | Description |
+|---|------|--------|-------------|
+| 0 | CLEAN | 22 / Tube / 0 / 68 / 15 / 35 / 0 / 16 | Light tube, clear tone, gentle parallel compression. No distortion or crush. |
+| 1 | SOFT | 32 / Tube / 4 / 78 / 12 / 28 / 0 / 16 | A little more tube, brighter, minimal compression. Clean and airy. |
+| 2 | VOCAL | 28 / Tube / 8 / 82 / 50 / 22 / 0 / 16 | Soft tube, very clear tone, moderate compression (low mix). Helps sustain. |
+| 3 | AMBI | 18 / Tape / 0 / 62 / 8 / 18 / 12 / 14 | Very light tape, slight rate, 14-bit. Fine texture for pads. |
+
+### Tape / body
+| # | Name | Values | Description |
+|---|------|--------|-------------|
+| 4 | TAPE | 42 / Tape / 12 / 58 / 32 / 48 / 8 / 14 | Tape saturation with light wow, mild crush. Classic analog grit. |
+| 5 | DRUM | 48 / Tape / 22 / 52 / 78 / 28 / 4 / 16 | Tape + moderate distortion + strong parallel compression. Body and sustain. |
+
+### Crunch / fuzz
+| # | Name | Values | Description |
+|---|------|--------|-------------|
+| 6 | CRNCH | 58 / Trans / 42 / 72 / 48 / 42 / 18 / 12 | Asymmetric transistor, open tone, light rate. Musical crunch. |
+| 7 | FUZZ | 68 / Trans / 58 / 42 / 42 / 52 / 22 / 12 | Heavier transistor, darker tone. Short, dense fuzz. |
+
+### Compression / heavy
+| # | Name | Values | Description |
+|---|------|--------|-------------|
+| 8 | PUNCH | 38 / Tube / 18 / 62 / 72 / 32 / 0 / 16 | Moderate tube + aggressive parallel compression. Punch and sustain. |
+| 9 | HEAVY | 82 / Tube / 72 / 52 / 68 / 38 / 48 / 10 | Strong tube, high distortion, rate 48, 10-bit. Saturated and heavy. |
+
+### Classic 12-bit samplers
+| # | Name | Values | Description |
+|---|------|--------|-------------|
+| 10 | MPC60 | 38 / Trans / 12 / 58 / 28 / 38 / 32 / 12 | Inspired by Akai MPC60: 12-bit, moderate rate. Subtle grit, still clean. |
+| 11 | S950 | 48 / Tape / 18 / 50 / 32 / 42 / 42 / 12 | Inspired by Akai S950: 12-bit, tape character, medium rate. Warmer and rounder than the MPC60, less harsh than the SP-1200. |
+| 12 | SP1200 | 52 / Trans / 22 / 38 / 34 / 44 / 58 / 12 | Inspired by E-mu SP-1200: 12-bit, lower rate. More grain, darker, classic lo-fi punch. |
+
+### Lo-fi 8-bit
+| # | Name | Values | Description |
+|---|------|--------|-------------|
+| 13 | LOFI8 | 48 / Trans / 28 / 38 / 38 / 48 / 62 / 8 | Transistor, high rate, 8-bit. Classic lo-fi, still readable. |
+| 14 | BIT8 | 38 / Tape / 18 / 46 / 22 / 42 / 52 / 8 | Tape version of 8-bit. Softer and rounder than LOFI8. |
+
+### Lo-fi 4-bit
+| # | Name | Values | Description |
+|---|------|--------|-------------|
+| 15 | LOFI4 | 52 / Trans / 32 / 32 / 28 / 58 / 68 / 4 | 4-bit + high rate. Strong quantization, dark tone. |
+| 16 | BIT4 | 62 / Tube / 38 / 28 / 32 / 48 / 72 / 4 | Warm tube into 4-bit and high rate. |
+| 17 | CRUSH4 | 72 / Trans / 48 / 22 / 38 / 52 / 82 / 4 | Very high rate, 4-bit. Maximum crush, almost percussive. |
+
+### Destroy
+| # | Name | Values | Description |
+|---|------|--------|-------------|
+| 18 | DEST | 92 / Trans / 88 / 32 / 62 / 48 / 78 / 6 | Everything high. Full destruction. |
+
+## DSP chain
+
+Input → XY morph → pre-emphasis → saturation (Tube / Tape+wow / Transistor) → de-emphasis → distortion (ADAA + tone) → parallel compression (ratio 4:1→20:1 with COMP) → gate → mid/side crusher → stereo width → AGC → exciter → DC block → soft clip.
+
+## Comp Amount curve
+
+COMP controls both threshold and ratio:
+
+| COMP | Approx. ratio | Character |
+|------|---------------|-----------|
+| 0–25 | ~4:1 – 8:1 | Mild |
+| 25–60 | ~8:1 – 14:1 | Classic parallel |
+| 60–100 | ~14:1 – 20:1 | Aggressive |
+
+Makeup gain affects the wet path only. MIX is normalized.
+
+## Build
+
+1. Copy `header.c`, `unit.cc`, `fx.h`, and `config.mk` into a copy of the official `dummy-genericfx` project.
+2. Replace the placeholder `dev_id` in `header.c` with your own developer ID.
+3. `make` then `make install`.
+
+Requires NTS-3 firmware ≥ 1.0.0 and logue SDK v2.
+
+## Files
+
+- `header.c` — unit header
+- `unit.cc` — SDK callbacks, presets, double-tap
+- `fx.h` — DSP
+- `comp_amount_curve.svg` — Comp Amount curve diagram
+- `CHANGELOG_STEP3.md` — version history
