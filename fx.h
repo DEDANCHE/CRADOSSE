@@ -32,7 +32,7 @@ enum Param : uint8_t {
   kDistDrive,      // 3
   kDistTone,       // 4
   kCompAmt,        // 5
-  kCompMix,        // 6
+  kFxMix,          // 6
   kCrushRate,      // 7
   kNumParams
 };
@@ -79,6 +79,7 @@ class Fx {
     agA_ = 1.f - expf(-1.f / (0.35f * fs));               // AGC power ~350 ms
     agGainA_ = 1.f - expf(-1.f / (0.180f * fs));          // AGC gain ~180 ms
     xfStep_ = 1.f / (0.015f * fs);
+    fxMixStep_ = 1.f / (0.005f * fs);
     filterSmoothA_ = 1.f - expf(-1.f / (0.005f * fs));
     stageFadeA_ = 1.f - expf(-1.f / (0.008f * fs));       // ~8 ms stage crossfade
     dcR_ = 1.f - (2.f * kPi * 10.f / fs);
@@ -89,8 +90,9 @@ class Fx {
     // HP de clarté post-dist ~80 Hz
     hpA_ = expf(-2.f * kPi * 80.f / fs);
 
-    static const int32_t kDefaults[kNumParams] = {0, 30, 0, 0, 70, 0, 50, 0};
+    static const int32_t kDefaults[kNumParams] = {0, 30, 0, 0, 70, 0, 100, 0};
     for (int i = 0; i < kNumParams; ++i) p_[i] = kDefaults[i];
+    sceneCompMix_ = 50;
 
     recalc();
     satG_ = satGT_;
@@ -127,6 +129,7 @@ class Fx {
     touchEnded_ = false;
     gateEnv_ = 0.f;
     wowPhase_ = 0.f;
+    fxMix_ = p_[kFxMix] * 0.01f;
   }
 
   void setParam(uint8_t id, int32_t v) {
@@ -152,6 +155,11 @@ class Fx {
     recalc();
   }
 
+  void setSceneCompMix(int32_t mix) {
+    sceneCompMix_ = mix < 0 ? 0 : (mix > 100 ? 100 : mix);
+    recalc();
+  }
+
   void setTouchActive(bool active, float xNorm, float yNorm) {
     touchActive_ = active;
     touchX_ = xNorm;
@@ -166,8 +174,10 @@ class Fx {
     if (!agOn_) agGain_ = 1.f;
 
     for (uint32_t i = 0; i < frames; ++i) {
-      float s0 = in[2 * i];
-      float s1 = in[2 * i + 1];
+      const float dryL = in[2 * i];
+      const float dryR = in[2 * i + 1];
+      float s0 = dryL;
+      float s1 = dryR;
       agIn_ += agA_ * (0.5f * (s0 * s0 + s1 * s1) - agIn_);
 
       // XY morph : pousse légèrement le caractère pendant le touch
@@ -352,6 +362,10 @@ class Fx {
       // 8. soft clip final + garde NaN
       float o0 = softClip(s0);
       float o1 = softClip(s1);
+      const float targetMix = p_[kFxMix] * 0.01f;
+      fxMix_ += clampf(targetMix - fxMix_, -fxMixStep_, fxMixStep_);
+      o0 = (1.f - fxMix_) * dryL + fxMix_ * o0;
+      o1 = (1.f - fxMix_) * dryR + fxMix_ * o1;
       if (!std::isfinite(o0) || !std::isfinite(o1)) {
         o0 = o1 = 0.f;
         reset();
@@ -492,7 +506,7 @@ class Fx {
     distAT_ = clampf(1.f - expf(-2.f * kPi * fcDist / fs_), 0.f, 1.f);
 
     const float amt = p_[kCompAmt] * 0.01f;
-    mix_ = p_[kCompMix] * 0.02f;
+    mix_ = sceneCompMix_ * 0.02f;
     compOn_ = (amt > 0.001f) && (mix_ > 0.001f);
     // Comp Amount curve : ratio 4:1 → 20:1, seuil plus bas
     const float ratio = 4.f + 16.f * amt;
@@ -527,6 +541,7 @@ class Fx {
 
   float fs_ = 48000.f;
   int32_t p_[kNumParams] = {0};
+  float fxMix_ = 1.f, fxMixStep_ = 1.f / 240.f;
   int32_t type_ = kTube, typePrev_ = kTube;
   float xf_ = 1.f, xfStep_ = 0.01f;
   int32_t pendingType_ = kTube;
@@ -554,6 +569,7 @@ class Fx {
   float hpX1_[2] = {0.f, 0.f}, hpY1_[2] = {0.f, 0.f};
 
   bool compOn_ = false;
+  int32_t sceneCompMix_ = 50;
   float mix_ = 0.f, th_ = 0.5f, makeup_ = 1.f, invNorm_ = 1.f;
   float invRatio_ = 1.f / 12.f;
   float atk_ = 0.01f, rel_ = 0.001f, env_ = 0.f, gain_ = 1.f;

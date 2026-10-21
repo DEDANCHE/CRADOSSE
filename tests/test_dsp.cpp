@@ -144,6 +144,77 @@ static bool longDitherTest() {
   return true;
 }
 
+static void configureMixTest(satfx::Fx& fx) {
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 80);
+  fx.setParam(satfx::kDistDrive, 70);
+  fx.setParam(satfx::kCompAmt, 60);
+  fx.setSceneCompMix(28);
+  fx.setSceneBits(8);
+  fx.setParam(satfx::kCrushRate, 40);
+}
+
+static bool wetDryMixTest() {
+  const unsigned n = 1024;
+  std::vector<float> in(n * 2), wet(n * 2), out(n * 2);
+  for (unsigned i = 0; i < n; ++i) {
+    in[2 * i] = 0.15f + 0.2f * std::sin(2.f * satfx::kPi * 220.f * i / 48000.f);
+    in[2 * i + 1] = -0.1f + 0.3f * std::cos(2.f * satfx::kPi * 440.f * i / 48000.f);
+  }
+  for (int mix : {0, 25, 50, 75, 100}) {
+    satfx::Fx reference, fx, inplace;
+    configureMixTest(reference);
+    if (reference.getParam(satfx::kFxMix) != 100) return false;
+    reference.process(in.data(), wet.data(), n);
+    configureMixTest(fx);
+    configureMixTest(inplace);
+    fx.setParam(satfx::kFxMix, mix);
+    inplace.setParam(satfx::kFxMix, mix);
+    fx.process(nullptr, nullptr, 0);
+    fx.process(in.data(), out.data(), n);
+    std::vector<float> aliased = in;
+    inplace.process(aliased.data(), aliased.data(), n);
+    if (!finiteAndBounded(out) || out != aliased) return false;
+    const float firstMix = mix == 100 ? 1.f : 1.f - 1.f / 240.f;
+    const float firstExpected = (1.f - firstMix) * in[0] + firstMix * wet[0];
+    if (std::fabs(out[0] - firstExpected) > 1e-6f) return false;
+    const float amount = mix * 0.01f;
+    for (unsigned i = 256 * 2; i < out.size(); ++i) {
+      const float expected = (1.f - amount) * in[i] + amount * wet[i];
+      if (std::fabs(out[i] - expected) > 1e-6f) return false;
+      if (mix == 0 && out[i] != in[i]) return false;
+      if (mix == 100 && out[i] != wet[i]) return false;
+    }
+    fx.setParam(satfx::kFxMix, 100);
+    fx.process(in.data(), out.data(), n);
+    reference.process(in.data(), wet.data(), n);
+    for (unsigned i = 256 * 2; i < out.size(); ++i) {
+      if (std::fabs(out[i] - wet[i]) > 1e-6f) return false;
+    }
+  }
+  return true;
+}
+
+static bool wetDryResetTest() {
+  satfx::Fx fx;
+  configureMixTest(fx);
+  fx.setParam(satfx::kFxMix, -10);
+  if (fx.getParam(satfx::kFxMix) != 0) return false;
+  fx.setSceneCompMix(80);
+  fx.reset();
+  const float in[] = {0.001f, -0.3f};
+  float out[2];
+  fx.process(in, out, 1);
+  if (out[0] != in[0] || out[1] != in[1]) return false;
+  const float invalid[] = {std::numeric_limits<float>::quiet_NaN(), 0.2f};
+  fx.process(invalid, out, 1);
+  if (out[0] != 0.f || out[1] != 0.f) return false;
+  fx.process(in, out, 1);
+  if (out[0] != in[0] || out[1] != in[1]) return false;
+  fx.setParam(satfx::kFxMix, 150);
+  return fx.getParam(satfx::kFxMix) == 100;
+}
+
 int main() {
   const struct {
     const char* name;
@@ -155,6 +226,8 @@ int main() {
     {"Reset state and NaN recovery", resetTest},
     {"Distortion 220 Hz response", distortionBassTest},
     {"Long-running dither", longDitherTest},
+    {"Overall wet/dry endpoints, blend, smoothing, and in-place processing", wetDryMixTest},
+    {"Wet/dry limits and reset recovery", wetDryResetTest},
   };
   bool passed = true;
   for (const auto& test : tests) {

@@ -1,4 +1,4 @@
-# CRADOSSE v1.20.0 — NTS-3 genericfx
+# CRADOSSE v1.21.0 — NTS-3 genericfx
 
 Custom `genericfx` effect unit for the Korg Nu:Tekt NTS-3 kaoss pad kit,
 built with logue SDK v2. The installable file is `cradosse.nts3unit`.
@@ -8,7 +8,7 @@ The prebuilt unit is included as [`cradosse.nts3unit`](cradosse.nts3unit).
 
 ## Version
 
-**v1.20.0** (`0x00011400U`)
+**v1.21.0** (`0x00011500U`)
 
 Developer ID: `DD72` (`0x44443732U`, four ASCII characters).
 
@@ -24,20 +24,32 @@ Developer ID: `DD72` (`0x44443732U`, four ASCII characters).
 | 3 | DIST | % | Distortion drive |
 | 4 | TONE | % | Distortion tone |
 | 5 | COMP | % | Parallel compression amount (also raises ratio) |
-| 6 | MIX | % | Parallel compression mix |
+| 6 | FX MIX | % | Overall wet/dry balance, mapped to FX DEPTH |
 | 7 | RATE | % | Sample-rate reduction |
 
-Bit depth is set by the preset and is not a separate parameter.
+Bit depth and parallel compression blend are preset-controlled, not separate parameters.
+
+**FX DEPTH** controls **FX MIX**: 0% passes the original stereo input unchanged,
+50% blends equal parts original and processed audio, and 100% is fully processed.
+Full-range changes are smoothed over approximately 5 ms to avoid abrupt jumps.
+The default is 100%.
+DRIVE remains mapped to pad Y and RATE to pad X; DIST is no longer depth-mapped.
+
+When updating from v1.20.0, parameter 6 changes from compression MIX to FX MIX.
+Recheck saved parameter values and control mappings; existing device assignments
+may retain the old DIST-to-depth mapping. Assign FX MIX to FX DEPTH and unassign
+DIST if necessary.
 
 ## How to use presets
 
 - Turn the **PRESETS** parameter to choose a preset.
 - Or **double-tap** the pad (two lifts within ~300 ms) to go to the next preset.
-- You can still tweak any parameter after loading a preset. The next preset change overwrites them.
+- You can still tweak any parameter after loading a preset. The next preset change overwrites the effect settings but preserves FX MIX.
 
 ## Presets (19)
 
 Values are: **DRIVE / TYPE / DIST / TONE / COMP / MIX / RATE / Bits**.
+Here MIX is the preset's internal parallel compression blend, not FX MIX.
 
 ### Clean / soft
 | # | Name | Values | Description |
@@ -92,7 +104,7 @@ Values are: **DRIVE / TYPE / DIST / TONE / COMP / MIX / RATE / Bits**.
 
 ## DSP chain
 
-Input → XY morph → pre-emphasis → saturation (Tube / Tape+wow / Transistor) → de-emphasis → distortion (ADAA + tone) → parallel compression (ratio 4:1→20:1 with COMP) → gate → mid/side crusher → stereo width → AGC → exciter → DC block → soft clip.
+Input → XY morph → pre-emphasis → saturation (Tube / Tape+wow / Transistor) → de-emphasis → distortion (ADAA + tone) → parallel compression (ratio 4:1→20:1 with COMP) → gate → mid/side crusher → stereo width → AGC → exciter → DC block → soft clip → FX MIX blend with original input.
 
 ## Comp Amount curve
 
@@ -104,7 +116,8 @@ COMP controls both threshold and ratio:
 | 25–60 | ~8:1 – 14:1 | Classic parallel |
 | 60–100 | ~14:1 – 20:1 | Aggressive |
 
-Makeup gain affects the wet path only. MIX is normalized.
+Makeup gain affects the compressed path only. The preset's parallel compression
+blend is normalized and independent of the overall FX MIX.
 
 ## Build the genericfx unit
 
@@ -126,7 +139,12 @@ Running the unit requires NTS-3 device firmware ≥ 1.0.0.
 
 Run `make test` with a C++11 compiler. The tests cover DSP transitions, stereo
 preservation and crusher crossfades, reset and NaN recovery, the distortion
-high-pass response, and sustained dither beyond eight million quantizer calls.
+high-pass response, sustained dither beyond eight million quantizer calls,
+and overall wet/dry mixing.
+
+With `LOGUE_SDK_DIR` pointing to a logue SDK checkout, run `make test-unit` to
+check SDK callbacks, wet/dry preservation across all presets and double-taps,
+and independent distortion control. Both test targets use a native C++ compiler.
 
 ## Files
 

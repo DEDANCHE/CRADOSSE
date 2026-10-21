@@ -5,7 +5,7 @@
  *  Caching des paramètres + tempo + scènes par double-tap.
  */
 
-#include "unit_genericfx.h"
+#include "unit.h"
 #include "fx.h"
 
 static satfx::Fx s_fx;
@@ -15,7 +15,7 @@ static uint32_t s_tick = 0;
 static int s_scene = 0;
 
 static void applyScene(int scene) {
-  // 19 presets, grouped. Columns: DRIVE TYPE DIST TONE COMP MIX RATE
+  // 19 presets, grouped. Columns: DRIVE TYPE DIST TONE COMP COMP_MIX RATE
   static const int32_t kScenes[19][7] = {
     // Clean / soft
     {22, 0,  0, 68, 15, 35,  0},  // 0 CLEAN
@@ -47,8 +47,10 @@ static void applyScene(int scene) {
   };
   static const int32_t kBits[19] = {16, 16, 16, 14, 14, 16, 12, 12, 16, 10, 12, 12, 12, 8, 8, 4, 4, 4, 6};
   if (scene < 0 || scene > 18) scene = 0;
-  for (int i = 0; i < 7; ++i)
-    s_fx.setParam(static_cast<uint8_t>(i + 1), kScenes[scene][i]);
+  for (int i = 0; i < 7; ++i) {
+    if (i == 5) s_fx.setSceneCompMix(kScenes[scene][i]);
+    else s_fx.setParam(static_cast<uint8_t>(i + 1), kScenes[scene][i]);
+  }
   s_fx.setParam(satfx::kScene, scene);
   s_fx.setSceneBits(kBits[scene]);
   for (int i = 0; i < satfx::kNumParams; ++i)

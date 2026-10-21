@@ -26,7 +26,7 @@ const __unit_header genericfx_unit_header_t unit_header = {
         .api = UNIT_API_VERSION,
         .dev_id = 0x44443732U,   // "DD72"
         .unit_id = 0x00000001U,
-        .version = 0x00011400U,  // v1.20.0
+        .version = 0x00011500U,  // v1.21.0
         .name = "CRADOSSE",
         .num_params = 8,
         .params = {
@@ -37,7 +37,7 @@ const __unit_header genericfx_unit_header_t unit_header = {
             {0, 100, 0, 0, k_unit_param_type_percent, 0, 0, 0, {"DIST"}},        // 3 : drive distorsion
             {0, 100, 0, 70, k_unit_param_type_percent, 0, 0, 0, {"TONE"}},       // 4 : tone distorsion
             {0, 100, 0, 0, k_unit_param_type_percent, 0, 0, 0, {"COMP"}},        // 5 : quantité de compression
-            {0, 100, 0, 50, k_unit_param_type_percent, 0, 0, 0, {"MIX"}},        // 6 : mix compression parallèle
+            {0, 100, 0, 100, k_unit_param_type_percent, 0, 0, 0, {"FX MIX"}},    // 6 : mix dry/wet global
             {0, 100, 0, 0, k_unit_param_type_percent, 0, 0, 0, {"RATE"}},        // 7 : réduction de fréquence
         },
     },
@@ -46,10 +46,10 @@ const __unit_header genericfx_unit_header_t unit_header = {
         {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 18, 0},    // PRESETS
         {k_genericfx_param_assign_y, k_genericfx_curve_exp, k_genericfx_curve_unipolar, 0, 100, 30},        // DRIVE <- pad Y
         {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 2, 0},     // TYPE
-        {k_genericfx_param_assign_depth, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 0},  // DIST <- slider
+        {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 0},   // DIST
         {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 70},  // TONE
         {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 0},   // COMP
-        {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 50},  // MIX
+        {k_genericfx_param_assign_depth, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 100}, // FX MIX <- slider
         {k_genericfx_param_assign_x, k_genericfx_curve_exp, k_genericfx_curve_unipolar, 0, 100, 0},         // RATE <- pad X
     },
 };
