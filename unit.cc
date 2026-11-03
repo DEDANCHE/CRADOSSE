@@ -1,5 +1,6 @@
 /*
  *  unit.cc — CRADOSSE (Korg NTS-3 kaoss pad kit, genericfx, logue SDK v2)
+ *  SPDX-License-Identifier: GPL-3.0-or-later
  *
  *  Squelette : colle SDK <-> fx.h. Toute la DSP est dans fx.h.
  *  Caching des paramètres + tempo + scènes par double-tap qualifié.

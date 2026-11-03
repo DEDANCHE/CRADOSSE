@@ -1,5 +1,6 @@
 /*
  *  header.c — CRADOSSE (Korg NTS-3 kaoss pad kit, genericfx, logue SDK v2)
+ *  SPDX-License-Identifier: GPL-3.0-or-later
  *
  *  Chaîne DSP :
  *    Entrée -> XY morph 2D -> SATURATION (tube / tape / transistor)

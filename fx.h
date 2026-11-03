@@ -1,5 +1,6 @@
 /*
  *  fx.h — CRADOSSE : chaîne pour Korg NTS-3 (genericfx, stéréo, 48 kHz)
+ *  SPDX-License-Identifier: GPL-3.0-or-later
  *
  *  Entrée -> XY morph 2D (touch X: éclat / touch Y: drive)
  *         -> SATURATION (tube / tape / transistor, crossfade)

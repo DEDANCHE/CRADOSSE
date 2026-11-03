@@ -134,3 +134,8 @@ high-pass response, sustained dither, soft clip monotonicity, audible tempo sync
 - `fx.h` — DSP
 - `comp_amount_curve.svg` — Comp Amount curve diagram
 - `CHANGELOG_STEP3.md` — version history
+- `LICENSE` — GNU General Public License v3.0
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0** (GPL-3.0) — see the [LICENSE](LICENSE) file for details.

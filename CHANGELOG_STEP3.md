@@ -1,6 +1,7 @@
 # CRADOSSE — Changelog
 
 ## v1.20.1
+- **Licence GNU GPL v3 :** Adoption officielle de la licence libre GNU General Public License v3.0 (`LICENSE`).
 - **Filtre DC 5 Hz transparent :** Abaissement de la coupure DC de sortie de 38 Hz à 5 Hz pour préserver les sub-bass (20–50 Hz sur kicks et 808s).
 - **Crush Mid équilibré pour samplers :** Suppression de la limitation arbitraire à 30% sur le canal central ; le Mid s'échelonne désormais jusqu'à 85% de `crushMix` (SP-1200, MPC60, S950, LOFI8, LOFI4 authentiques et percutants).
 - **Porte de bruit adaptative :** Seuil dynamique évoluant de -54 dBFS (décroissance naturelle des réverbes et passages calmes) à -38 dBFS sous forte saturation.
