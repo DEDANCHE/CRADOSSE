@@ -195,6 +195,51 @@ static bool monoPreservationTest() {
   return sideEnergy < 1e-4;
 }
 
+static bool subBass30HzTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 0);
+  fx.setParam(satfx::kDistDrive, 0);
+  fx.setParam(satfx::kCompAmt, 0);
+  fx.setParam(satfx::kCrushRate, 0);
+  const unsigned n = 48000;
+  std::vector<float> in(n * 2), out(n * 2);
+  for (unsigned i = 0; i < n; ++i) {
+    in[2 * i] = in[2 * i + 1] = 0.5f * std::sin(2.f * satfx::kPi * 30.f * i / 48000.f);
+  }
+  fx.process(in.data(), out.data(), n);
+  const double inE = energy(in, n / 2);
+  const double outE = energy(out, n / 2);
+  // 5 Hz DC blocker should preserve at least 95% of 30 Hz energy
+  return finiteAndBounded(out) && (outE / inE) > 0.95;
+}
+
+static bool dynamicGateCleanTailTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 0);
+  fx.setParam(satfx::kDistDrive, 0);
+  const unsigned n = 48000;
+  std::vector<float> in(n * 2), out(n * 2);
+  // Quiet signal (-46 dBFS)
+  for (unsigned i = 0; i < n; ++i) {
+    in[2 * i] = in[2 * i + 1] = 0.005f * std::sin(2.f * satfx::kPi * 440.f * i / 48000.f);
+  }
+  fx.process(in.data(), out.data(), n);
+  const double outE = energy(out, n / 2);
+  return finiteAndBounded(out) && outE > 1e-5;
+}
+
+static bool touch2DMorphTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setTouchActive(true, 0.8f, 0.9f);
+  const unsigned n = 4096;
+  std::vector<float> in(n * 2, 0.3f), out(n * 2);
+  fx.process(in.data(), out.data(), n);
+  return finiteAndBounded(out) && energy(out) > 0.01;
+}
+
 int main() {
   const struct {
     const char* name;
@@ -209,6 +254,9 @@ int main() {
     {"Soft clip monotonicity (no foldover)", softClipMonotonicityTest},
     {"Tempo sync audible sample rate", tempoSyncTest},
     {"Mono input preservation", monoPreservationTest},
+    {"Sub-bass 30 Hz DC block transparency", subBass30HzTest},
+    {"Dynamic gate clean tail response", dynamicGateCleanTailTest},
+    {"2D touch XY morph", touch2DMorphTest},
   };
   bool passed = true;
   for (const auto& test : tests) {

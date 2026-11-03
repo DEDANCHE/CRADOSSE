@@ -1,4 +1,4 @@
-# CRADOSSE v1.20.0 — NTS-3 genericfx
+# CRADOSSE v1.20.1 — NTS-3 genericfx
 
 Custom `genericfx` effect unit for the Korg Nu:Tekt NTS-3 kaoss pad kit,
 built with logue SDK v2. The installable file is `cradosse.nts3unit`.
@@ -6,32 +6,32 @@ It is a user effect unit, not device firmware or a firmware update.
 
 ## Version
 
-**v1.20.0** (`0x00011400U`)
+**v1.20.1** (`0x00011401U`)
 
 Developer ID: `DD72` (`0x44443732U`, four ASCII characters).
 
 ## Parameters
 
-**PRESETS** is the first parameter. It shows the current preset name and loads that preset when changed.
+**PRESETS** is the first parameter. It shows the current preset name and loads that preset when changed. If you modify any parameter away from the preset default, an asterisk `*` appears after the preset name (e.g. `CLEAN*`, `SP1200*`).
 
 | # | Name | Type | Role |
 |---|------|------|------|
-| 0 | **PRESETS** | strings | Preset name |
-| 1 | DRIVE | % | Saturation drive |
+| 0 | **PRESETS** | strings | Preset name (with `*` when modified) |
+| 1 | DRIVE | % | Saturation drive (mapped to Pad Y) |
 | 2 | TYPE | strings | TUBE / TAPE / TRANS |
-| 3 | DIST | % | Distortion drive |
-| 4 | TONE | % | Distortion tone |
+| 3 | DIST | % | Distortion drive (mapped to FX DEPTH slider) |
+| 4 | TONE | % | Distortion tone (500 Hz to 16 kHz) |
 | 5 | COMP | % | Parallel compression amount (also raises ratio) |
 | 6 | MIX | % | Parallel compression mix |
-| 7 | RATE | % | Sample-rate reduction |
+| 7 | RATE | % | Sample-rate reduction (mapped to Pad X) |
 
 Bit depth is set by the preset and is not a separate parameter.
 
 ## How to use presets
 
-- Turn the **PRESETS** parameter to choose a preset.
-- Or **double-tap** the pad (two lifts within ~300 ms) to go to the next preset.
-- You can still tweak any parameter after loading a preset. The next preset change overwrites them.
+- Turn the **PRESETS** parameter knob to choose a preset.
+- Or **double-tap** the pad (two quick taps < 125 ms within ~300 ms) to go to the next preset. Rhythmic performance and held touches do not falsely trigger preset changes.
+- You can still tweak any parameter after loading a preset. The preset name will indicate `NAME*`. The next preset change overwrites them.
 
 ## Presets (19)
 
@@ -90,7 +90,7 @@ Values are: **DRIVE / TYPE / DIST / TONE / COMP / MIX / RATE / Bits**.
 
 ## DSP chain
 
-Input → XY morph → pre-emphasis → saturation (Tube / Tape+wow / Transistor) → de-emphasis → distortion (ADAA + tone) → parallel compression (ratio 4:1→20:1 with COMP) → gate → mid/side crusher → stereo width → AGC → exciter → DC block → soft clip.
+Input → 2D XY morph (Pad X: HF sparkle, Pad Y: drive) → saturation with pre/de-emphasis (Tube / Tape+wow / Transistor) → ADAA distortion (with internal feedback + tone) → parallel compression (ratio 4:1→20:1 with COMP) → adaptive noise gate → mid/side crusher (balanced Mid crunch, mono-safe) → dynamic stereo width → AGC → exciter → transparent 5 Hz DC block → soft clip.
 
 ## Comp Amount curve
 
@@ -123,13 +123,14 @@ Running the unit requires NTS-3 device firmware ≥ 1.0.0.
 ## Local DSP tests
 
 Run `make test` with a C++11 compiler. The tests cover DSP transitions, stereo
-preservation and crusher crossfades, reset and NaN recovery, the distortion
-high-pass response, and sustained dither beyond eight million quantizer calls.
+preservation, crusher crossfades, reset and NaN recovery, the distortion
+high-pass response, sustained dither, soft clip monotonicity, audible tempo sync,
+30 Hz sub-bass preservation, dynamic noise gating, and 2D touch morphing.
 
 ## Files
 
 - `header.c` — unit header
-- `unit.cc` — SDK callbacks, presets, double-tap
+- `unit.cc` — SDK callbacks, presets, qualified double-tap
 - `fx.h` — DSP
 - `comp_amount_curve.svg` — Comp Amount curve diagram
 - `CHANGELOG_STEP3.md` — version history

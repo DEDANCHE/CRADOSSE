@@ -2,10 +2,10 @@
  *  header.c — CRADOSSE (Korg NTS-3 kaoss pad kit, genericfx, logue SDK v2)
  *
  *  Chaîne DSP :
- *    Entrée -> pré-emphasis -> SATURATION (tube / tape / transistor)
- *           -> de-emphasis -> DISTORSION (ADAA + tone)
- *           -> COMPRESSION PARALLÈLE -> porte -> CRUSHER (mid/side)
- *           -> largeur stéréo -> AGC -> exciter -> DC block -> soft clip
+ *    Entrée -> XY morph 2D -> SATURATION (tube / tape / transistor)
+ *           -> pré/de-emphasis -> DISTORSION (ADAA + tone + feedback)
+ *           -> COMPRESSION PARALLÈLE -> porte adaptative -> CRUSHER (mid/side)
+ *           -> largeur stéréo dynamique -> AGC -> exciter -> DC block 5Hz -> soft clip
  *
  *  Règles du SDK NTS-3 (genericfx_unit_header_t) :
  *    - Structure imbriquée : .common (unit_header_t) + .default_mappings
@@ -26,7 +26,7 @@ const __unit_header genericfx_unit_header_t unit_header = {
         .api = UNIT_API_VERSION,
         .dev_id = 0x44443732U,   // "DD72"
         .unit_id = 0x00000001U,
-        .version = 0x00011400U,  // v1.20.0
+        .version = 0x00011401U,  // v1.20.1
         .name = "CRADOSSE",
         .num_params = 8,
         .params = {

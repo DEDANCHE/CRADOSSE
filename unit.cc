@@ -2,7 +2,7 @@
  *  unit.cc — CRADOSSE (Korg NTS-3 kaoss pad kit, genericfx, logue SDK v2)
  *
  *  Squelette : colle SDK <-> fx.h. Toute la DSP est dans fx.h.
- *  Caching des paramètres + tempo + scènes par double-tap.
+ *  Caching des paramètres + tempo + scènes par double-tap qualifié.
  */
 
 #include "unit_genericfx.h"
@@ -10,9 +10,11 @@
 
 static satfx::Fx s_fx;
 static int32_t s_cached[satfx::kNumParams];
+static uint32_t s_touchBeganTick = 0;
 static uint32_t s_lastTouchEndTick = 0;
 static uint32_t s_tick = 0;
 static int s_scene = 0;
+static bool s_edited = false;
 
 static void applyScene(int scene) {
   // 19 presets, grouped. Columns: DRIVE TYPE DIST TONE COMP MIX RATE
@@ -53,6 +55,7 @@ static void applyScene(int scene) {
   s_fx.setSceneBits(kBits[scene]);
   for (int i = 0; i < satfx::kNumParams; ++i)
     s_cached[i] = s_fx.getParam(static_cast<uint8_t>(i));
+  s_edited = false;
 }
 
 __unit_callback int8_t unit_init(const unit_runtime_desc_t *desc) {
@@ -66,7 +69,9 @@ __unit_callback int8_t unit_init(const unit_runtime_desc_t *desc) {
   applyScene(0);
   s_scene = 0;
   s_tick = 0;
+  s_touchBeganTick = 0;
   s_lastTouchEndTick = 0;
+  s_edited = false;
   return k_unit_err_none;
 }
 
@@ -95,6 +100,7 @@ __unit_callback void unit_set_param_value(uint8_t id, int32_t value) {
   if (s_cached[id] == value) return;
   s_cached[id] = value;
   s_fx.setParam(id, value);
+  s_edited = true;
 }
 
 __unit_callback int32_t unit_get_param_value(uint8_t id) {
@@ -108,8 +114,19 @@ __unit_callback const char *unit_get_param_str_value(uint8_t id, int32_t value) 
     "CRNCH", "FUZZ", "PUNCH", "HEAVY", "MPC60", "S950",
     "SP1200", "LOFI8", "BIT8", "LOFI4", "BIT4", "CRUSH4", "DEST"
   };
+  static char s_sceneBuf[16];
   if (id == satfx::kSatType && value >= 0 && value <= 2) return kTypes[value];
-  if (id == satfx::kScene && value >= 0 && value <= 18) return kScenes[value];
+  if (id == satfx::kScene && value >= 0 && value <= 18) {
+    if (s_edited && value == s_scene) {
+      char *p = s_sceneBuf;
+      const char *src = kScenes[value];
+      while (*src && (p - s_sceneBuf < 14)) *p++ = *src++;
+      *p++ = '*';
+      *p = '\0';
+      return s_sceneBuf;
+    }
+    return kScenes[value];
+  }
   return nullptr;
 }
 
@@ -130,17 +147,20 @@ __unit_callback void unit_touch_event(uint8_t id, uint8_t phase, uint32_t x, uin
   const float xn = x * (1.f / 1024.f);
   const float yn = y * (1.f / 1024.f);
   if (phase == 2) {  // ended
+    const uint32_t touchDuration = s_tick - s_touchBeganTick;
+    const bool isQuickTap = touchDuration < 6000;  // < 125 ms (vrai tapotement bref)
     // double-tap window ~300 ms (300 ms * 48 kHz ≈ 14400 samples)
     const uint32_t window = 14400;
-    if (s_lastTouchEndTick != 0 && (s_tick - s_lastTouchEndTick) < window) {
+    if (isQuickTap && s_lastTouchEndTick != 0 && (s_tick - s_lastTouchEndTick) < window) {
       s_scene = (s_scene + 1) % 19;
       applyScene(s_scene);
       s_lastTouchEndTick = 0;  // Empêche le déclenchement en cascade sur 3e tap
     } else {
-      s_lastTouchEndTick = s_tick;
+      s_lastTouchEndTick = isQuickTap ? s_tick : 0;
     }
     s_fx.setTouchActive(false, xn, yn);
   } else if (phase == 0) {  // began
+    s_touchBeganTick = s_tick;
     s_fx.setTouchActive(true, xn, yn);
   } else if (phase == 4) {  // cancelled
     s_lastTouchEndTick = 0;

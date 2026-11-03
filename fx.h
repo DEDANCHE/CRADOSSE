@@ -1,17 +1,17 @@
 /*
  *  fx.h — CRADOSSE : chaîne pour Korg NTS-3 (genericfx, stéréo, 48 kHz)
  *
- *  Entrée -> XY morph (si touch)
+ *  Entrée -> XY morph 2D (touch X: éclat / touch Y: drive)
  *         -> SATURATION (tube / tape / transistor, crossfade)
  *            avec pré/de-emphasis dynamique
  *         -> DISTORSION (ADAA hard-clip + tone + HP clarté + feedback interne)
  *         -> COMPRESSION PARALLÈLE (peak/RMS, side-chain HP)
- *         -> porte avec détecteur d'enveloppe
- *         -> CRUSHER mid/side (interpolation, dither, asymétrie mid, mono préservé)
- *         -> largeur stéréo légère
+ *         -> porte avec détecteur d'enveloppe et seuil adaptatif au drive
+ *         -> CRUSHER mid/side (interpolation, dither, punch mid samplers, mono préservé)
+ *         -> largeur stéréo dynamique
  *         -> AGC lente (boost limité)
  *         -> exciter harmonique
- *         -> DC block
+ *         -> DC block transparent (5 Hz)
  *         -> soft clip final sans repliement
  *
  *  Chaque étage principal est bypassé / fondu quand son réglage est à zéro.
@@ -80,6 +80,7 @@ class Fx {
     filterSmoothA_ = 1.f - expf(-1.f / (0.005f * fs));
     stageFadeA_ = 1.f - expf(-1.f / (0.008f * fs));       // ~8 ms stage crossfade
     dcR_ = 1.f - (2.f * kPi * 10.f / fs);
+    dcOutR_ = 1.f - (2.f * kPi * 5.f / fs);               // DC block de sortie ~5 Hz (préserve sub-bass)
     atk_ = 1.f - expf(-1.f / (0.003f * fs));   // ~3 ms
     rel_ = 1.f - expf(-1.f / (0.080f * fs));   // ~80 ms
     // pré/de-emphasis ~3 kHz shelf léger
@@ -176,10 +177,13 @@ class Fx {
       float s1 = in[2 * i + 1];
       agIn_ += agA_ * (0.5f * (s0 * s0 + s1 * s1) - agIn_);
 
-      // XY morph : pousse légèrement le caractère pendant le touch
+      // XY morph 2D : Y pousse le drive/gain, X apporte de l'éclat harmonique
       if (touchActive_) {
         s0 *= 1.f + 0.08f * touchY_;
         s1 *= 1.f + 0.08f * touchY_;
+        const float touchEdge = 0.04f * touchX_;
+        s0 += touchEdge * fast_tanh(s0 * 3.f);
+        s1 += touchEdge * fast_tanh(s1 * 3.f);
       }
 
       // lissage coefficients
@@ -267,15 +271,18 @@ class Fx {
         s1 += compFade_ * (mixed1 - dry1);
       }
 
-      // 4. porte avec détecteur d'enveloppe (évite la modulation de passage par zéro)
+      // 4. porte avec détecteur d'enveloppe et seuil adaptatif au drive
       const float inLvl = fabsf(s0) > fabsf(s1) ? fabsf(s0) : fabsf(s1);
       gateDet_ += (inLvl > gateDet_ ? gateDetAtk_ : gateDetRel_) * (inLvl - gateDet_);
-      const float gateTarget = gateDet_ > 0.012f ? 1.f : (gateDet_ * 83.333f);
+      const float driveNorm = (satG_ - 0.1f) * (1.f / 15.f) + (distG_ - 1.f) * (1.f / 39.f);
+      const float gateTh = 0.002f + 0.010f * clampf(driveNorm, 0.f, 1.f);
+      const float invGateTh = 1.f / gateTh;
+      const float gateTarget = gateDet_ > gateTh ? 1.f : (gateDet_ * invGateTh);
       gateEnv_ += (gateTarget > gateEnv_ ? gateAtk_ : gateRel_) * (gateTarget - gateEnv_);
       s0 *= gateEnv_;
       s1 *= gateEnv_;
 
-      // 5. crusher (mid/side : préservation du mono sans offset asymétrique sur side)
+      // 5. crusher (mid/side : punch équilibré sur le Mid, dither symétrique sur le Side)
       if (crushFade_ > 0.001f) {
         const float mid = 0.5f * (s0 + s1);
         const float side = 0.5f * (s0 - s1);
@@ -300,7 +307,8 @@ class Fx {
         const float cMid = prevHeld_[0] + t * (held_[0] - prevHeld_[0]);
         const float cSide = prevHeld_[1] + t * (held_[1] - prevHeld_[1]);
         const float crushMix = clampf(p_[kCrushRate] * 0.01f, 0.f, 1.f);
-        const float mixedMid = mid + crushFade_ * (cMid - mid) * 0.3f;
+        const float midMix = crushMix * 0.85f;
+        const float mixedMid = mid + crushFade_ * midMix * (cMid - mid);
         const float mixedSide = side + crushFade_ * crushMix * (cSide - side);
         s0 = mixedMid + mixedSide;
         s1 = mixedMid - mixedSide;
@@ -309,10 +317,11 @@ class Fx {
         ph_ = 0.f;
       }
 
-      // 6. largeur stéréo
+      // 6. largeur stéréo dynamique liée à l'activité des étages
       {
         const float mid = 0.5f * (s0 + s1);
-        const float side = 0.5f * (s0 - s1) * 1.1f;
+        const float widthBoost = 1.f + 0.12f * clampf(satFade_ + distFade_ * 0.5f + crushFade_ * 0.5f, 0.f, 1.f);
+        const float side = 0.5f * (s0 - s1) * widthBoost;
         s0 = mid + side;
         s1 = mid - side;
       }
@@ -337,13 +346,13 @@ class Fx {
         s1 += exc * fast_tanh(s1 * 2.f);
       }
 
-      // output DC block
+      // output DC block transparent (~5 Hz)
       {
-        const float y0 = s0 - outDcX_[0] + 0.995f * outDcY_[0];
+        const float y0 = s0 - outDcX_[0] + dcOutR_ * outDcY_[0];
         outDcX_[0] = s0;
         outDcY_[0] = y0;
         s0 = y0;
-        const float y1 = s1 - outDcX_[1] + 0.995f * outDcY_[1];
+        const float y1 = s1 - outDcX_[1] + dcOutR_ * outDcY_[1];
         outDcX_[1] = s1;
         outDcY_[1] = y1;
         s1 = y1;
@@ -538,7 +547,7 @@ class Fx {
 
   bool satOn_ = false;
   float satGT_ = 0.1f, satG_ = 0.1f, satNorm_ = 1.f, tubeOff_ = 0.f, tubeNorm_ = 1.f;
-  float tapeA_ = 0.5f, tapeAT_ = 0.5f, dcR_ = 0.999f;
+  float tapeA_ = 0.5f, tapeAT_ = 0.5f, dcR_ = 0.999f, dcOutR_ = 0.99935f;
   float dcX1_[2][2] = {{0.f, 0.f}, {0.f, 0.f}}, dcY1_[2][2] = {{0.f, 0.f}, {0.f, 0.f}};
   float tapeZ_[2] = {0.f, 0.f};
   float satFade_ = 0.f;
