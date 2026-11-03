@@ -63,7 +63,7 @@ __unit_callback int8_t unit_init(const unit_runtime_desc_t *desc) {
   if (desc->input_channels != 2 || desc->output_channels != 2) return k_unit_err_geometry;
 
   s_fx.init(48000.f);
-  for (int i = 0; i < satfx::kNumParams; ++i) s_cached[i] = s_fx.getParam(static_cast<uint8_t>(i));
+  applyScene(0);
   s_scene = 0;
   s_tick = 0;
   s_lastTouchEndTick = 0;
@@ -114,8 +114,12 @@ __unit_callback const char *unit_get_param_str_value(uint8_t id, int32_t value) 
 }
 
 __unit_callback void unit_set_tempo(uint32_t tempo) {
-  float bpm = static_cast<float>(tempo);
-  if (bpm > 2000.f) bpm *= 0.1f;
+  float bpm;
+  if ((tempo >> 16) > 0) {
+    bpm = static_cast<float>(tempo >> 16) + static_cast<float>(tempo & 0xFFFF) * (1.f / 65536.f);
+  } else {
+    bpm = static_cast<float>(tempo);
+  }
   s_fx.setTempo(bpm);
 }
 
@@ -131,14 +135,17 @@ __unit_callback void unit_touch_event(uint8_t id, uint8_t phase, uint32_t x, uin
     if (s_lastTouchEndTick != 0 && (s_tick - s_lastTouchEndTick) < window) {
       s_scene = (s_scene + 1) % 19;
       applyScene(s_scene);
+      s_lastTouchEndTick = 0;  // Empêche le déclenchement en cascade sur 3e tap
+    } else {
+      s_lastTouchEndTick = s_tick;
     }
-    s_lastTouchEndTick = s_tick;
-    s_fx.setTouchEnded(true);
     s_fx.setTouchActive(false, xn, yn);
-  } else if (phase == 0) {
-    s_fx.setTouchEnded(false);
+  } else if (phase == 0) {  // began
     s_fx.setTouchActive(true, xn, yn);
-  } else {
+  } else if (phase == 4) {  // cancelled
+    s_lastTouchEndTick = 0;
+    s_fx.setTouchActive(false, xn, yn);
+  } else {  // moved / stationary
     s_fx.setTouchActive(true, xn, yn);
   }
 }

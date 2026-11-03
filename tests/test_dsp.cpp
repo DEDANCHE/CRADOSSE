@@ -136,12 +136,63 @@ static bool longDitherTest() {
   fx.setSceneBits(2);
   const unsigned n = 4096;
   std::vector<float> in(n * 2, 0.f), out(n * 2);
-  // Two quantizer calls per frame: cross the old precision-loss and overflow limits.
   for (unsigned block = 0; block < 1024; ++block) {
     fx.process(in.data(), out.data(), n);
     if (!finiteAndBounded(out) || (block >= 128 && energy(out) < 0.001)) return false;
   }
   return true;
+}
+
+static bool softClipMonotonicityTest() {
+  // Test no foldover: output must be monotonically non-decreasing and bounded to [-1.0, 1.0]
+  float prev = -2.f;
+  for (int step = -3000; step <= 3000; ++step) {
+    const float x = step * 0.001f;
+    const float y = satfx::softClip(x);
+    if (!std::isfinite(y) || y < -1.00001f || y > 1.00001f) return false;
+    if (y < prev - 1e-6f) return false;  // Must not fold over!
+    prev = y;
+  }
+  return true;
+}
+
+static bool tempoSyncTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setTempo(120.f);
+  fx.setParam(satfx::kSatDrive, 0);
+  fx.setParam(satfx::kCrushRate, 50);
+  fx.setSceneBits(16);
+  const unsigned n = 48000;
+  std::vector<float> in(n * 2), out(n * 2);
+  for (unsigned i = 0; i < n; ++i) {
+    in[2 * i] = in[2 * i + 1] = 0.5f * std::sin(2.f * satfx::kPi * 440.f * i / 48000.f);
+  }
+  fx.process(in.data(), out.data(), n);
+  return finiteAndBounded(out) && energy(out, n / 2) > 0.01;
+}
+
+static bool monoPreservationTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 0);
+  fx.setParam(satfx::kCrushRate, 80);
+  fx.setSceneBits(8);
+  const unsigned n = 4096;
+  std::vector<float> in(n * 2), out(n * 2);
+  for (unsigned i = 0; i < n; ++i) {
+    const float s = 0.3f * std::sin(2.f * satfx::kPi * 440.f * i / 48000.f);
+    in[2 * i] = s;
+    in[2 * i + 1] = s;
+  }
+  fx.process(in.data(), out.data(), n);
+  if (!finiteAndBounded(out)) return false;
+  double sideEnergy = 0.;
+  for (unsigned i = n / 2; i < n; ++i) {
+    const float side = 0.5f * (out[2 * i] - out[2 * i + 1]);
+    sideEnergy += static_cast<double>(side * side);
+  }
+  return sideEnergy < 1e-4;
 }
 
 int main() {
@@ -155,6 +206,9 @@ int main() {
     {"Reset state and NaN recovery", resetTest},
     {"Distortion 220 Hz response", distortionBassTest},
     {"Long-running dither", longDitherTest},
+    {"Soft clip monotonicity (no foldover)", softClipMonotonicityTest},
+    {"Tempo sync audible sample rate", tempoSyncTest},
+    {"Mono input preservation", monoPreservationTest},
   };
   bool passed = true;
   for (const auto& test : tests) {

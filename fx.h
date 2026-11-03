@@ -2,18 +2,17 @@
  *  fx.h — CRADOSSE : chaîne pour Korg NTS-3 (genericfx, stéréo, 48 kHz)
  *
  *  Entrée -> XY morph (si touch)
- *         -> pré-emphasis
  *         -> SATURATION (tube / tape / transistor, crossfade)
- *         -> de-emphasis
- *         -> DISTORSION (ADAA hard-clip + tone + HP clarté + feedback interne léger)
+ *            avec pré/de-emphasis dynamique
+ *         -> DISTORSION (ADAA hard-clip + tone + HP clarté + feedback interne)
  *         -> COMPRESSION PARALLÈLE (peak/RMS, side-chain HP)
- *         -> porte avec enveloppe
- *         -> CRUSHER mid/side (interpolation, dither, asymétrie)
+ *         -> porte avec détecteur d'enveloppe
+ *         -> CRUSHER mid/side (interpolation, dither, asymétrie mid, mono préservé)
  *         -> largeur stéréo légère
  *         -> AGC lente (boost limité)
- *         -> exciter
+ *         -> exciter harmonique
  *         -> DC block
- *         -> soft clip final
+ *         -> soft clip final sans repliement
  *
  *  Chaque étage principal est bypassé / fondu quand son réglage est à zéro.
  *  Aucune mémoire dynamique.
@@ -26,7 +25,7 @@
 namespace satfx {
 
 enum Param : uint8_t {
-  kScene = 0,      // 0 : scène
+  kScene = 0,      // 0 : scène / preset
   kSatDrive,       // 1
   kSatType,        // 2
   kDistDrive,      // 3
@@ -56,11 +55,10 @@ static inline float fast_tanh(float x) {
   return x * (27.f + x2) / (27.f + 9.f * x2);
 }
 
-// soft clip final (cubic, doux)
+// soft clip final (cubic doux normalisé, strictement croissant et borné sans repliement)
 static inline float softClip(float x) {
-  x = clampf(x, -1.5f, 1.5f);
-  const float x2 = x * x;
-  return x * (1.f - 0.333f * x2);
+  x = clampf(x, -1.f, 1.f);
+  return 1.5f * x * (1.f - 0.3333333f * x * x);
 }
 
 // Antidérivée du hard clip (ADAA)
@@ -89,8 +87,16 @@ class Fx {
     // HP de clarté post-dist ~80 Hz
     hpA_ = expf(-2.f * kPi * 80.f / fs);
 
-    static const int32_t kDefaults[kNumParams] = {0, 30, 0, 0, 70, 0, 50, 0};
+    // Détecteur et lissage de porte
+    gateDetAtk_ = 1.f - expf(-1.f / (0.002f * fs));   // ~2 ms
+    gateDetRel_ = 1.f - expf(-1.f / (0.060f * fs));   // ~60 ms
+    gateAtk_ = 1.f - expf(-1.f / (0.003f * fs));      // ~3 ms
+    gateRel_ = 1.f - expf(-1.f / (0.040f * fs));      // ~40 ms
+
+    // Défauts synchronisés avec Preset 0 CLEAN
+    static const int32_t kDefaults[kNumParams] = {0, 22, 0, 0, 68, 15, 35, 0};
     for (int i = 0; i < kNumParams; ++i) p_[i] = kDefaults[i];
+    sceneBits_ = 16;
 
     recalc();
     satG_ = satGT_;
@@ -102,7 +108,7 @@ class Fx {
     for (int c = 0; c < 2; ++c) {
       dcX1_[0][c] = dcX1_[1][c] = dcY1_[0][c] = dcY1_[1][c] = 0.f;
       tapeZ_[c] = 0.f;
-      distU1_[c] = distZ_[c] = 0.f;
+      distU1_[c] = distZ_[c] = distFb_[c] = 0.f;
       held_[c] = 0.f;
       prevHeld_[c] = 0.f;
       preZ_[c] = 0.f;
@@ -114,6 +120,7 @@ class Fx {
     env_ = 0.f;
     rmsEnv_ = 0.f;
     gain_ = 1.f;
+    cachedTargetGain_ = 1.f;
     ph_ = 0.f;
     agIn_ = agOut_ = 0.f;
     agGain_ = 1.f;
@@ -124,7 +131,7 @@ class Fx {
     satFade_ = distFade_ = compFade_ = crushFade_ = 0.f;
     ditherState_ = 0U;
     tempo_ = 0.f;
-    touchEnded_ = false;
+    gateDet_ = 0.f;
     gateEnv_ = 0.f;
     wowPhase_ = 0.f;
   }
@@ -141,10 +148,7 @@ class Fx {
 
   void setTempo(float bpm) {
     tempo_ = bpm > 20.f && bpm < 300.f ? bpm : 0.f;
-  }
-
-  void setTouchEnded(bool ended) {
-    touchEnded_ = ended;
+    recalc();
   }
 
   void setSceneBits(int32_t bits) {
@@ -162,8 +166,10 @@ class Fx {
     if (frames == 0) return;
     blockUpdate();
 
-    if (!compOn_) gain_ = 1.f;
-    if (!agOn_) agGain_ = 1.f;
+    // Avancement wow/flutter unifié par frame (phase identique L/R)
+    wowPhase_ += 0.15f / fs_;
+    if (wowPhase_ > 1.f) wowPhase_ -= 1.f;
+    const float wow = 1.f + 0.004f * sinf(2.f * kPi * wowPhase_);
 
     for (uint32_t i = 0; i < frames; ++i) {
       float s0 = in[2 * i];
@@ -188,16 +194,16 @@ class Fx {
       compFade_ += stageFadeA_ * ((compOn_ ? 1.f : 0.f) - compFade_);
       crushFade_ += stageFadeA_ * ((crushOn_ ? 1.f : 0.f) - crushFade_);
 
-      // pré-emphasis légère
-      s0 = preEmphasis(s0, 0);
-      s1 = preEmphasis(s1, 1);
-
-      // 1. saturation avec fondu
+      // 1. saturation avec pré/de-emphasis intégrée et fondu propre
       if (satFade_ > 0.001f) {
-        float sat0 = saturate(s0, 0);
-        float sat1 = saturate(s1, 1);
-        s0 = s0 + satFade_ * (sat0 - s0);
-        s1 = s1 + satFade_ * (sat1 - s1);
+        float sat0 = preEmphasis(s0, 0);
+        float sat1 = preEmphasis(s1, 1);
+        sat0 = saturate(sat0, 0, wow);
+        sat1 = saturate(sat1, 1, wow);
+        sat0 = deEmphasis(sat0, 0);
+        sat1 = deEmphasis(sat1, 1);
+        s0 += satFade_ * (sat0 - s0);
+        s1 += satFade_ * (sat1 - s1);
         if (xf_ < 1.f) {
           xf_ += xfStep_;
           if (xf_ >= 1.f) {
@@ -215,23 +221,17 @@ class Fx {
         }
       }
 
-      // de-emphasis
-      s0 = deEmphasis(s0, 0);
-      s1 = deEmphasis(s1, 1);
-
-      // 2. distorsion + mix parallèle + HP clarté
+      // 2. distorsion + mix parallèle + feedback interne
       if (distFade_ > 0.001f) {
         float d0 = distort(s0, 0);
         float d1 = distort(s1, 1);
-        // mix parallèle interne (plus de drive = plus de wet)
         const float wet = clampf(distG_ * 0.02f, 0.f, 1.f);
-        s0 = s0 + distFade_ * wet * (d0 - s0);
-        s1 = s1 + distFade_ * wet * (d1 - s1);
+        s0 += distFade_ * wet * (d0 - s0);
+        s1 += distFade_ * wet * (d1 - s1);
       }
 
       // 3. compression parallèle (peak / RMS blend + side-chain HP)
       if (compFade_ > 0.001f) {
-        // side-chain high-pass ~100 Hz
         const float sc0 = s0 - scX1_[0] + 0.98f * scY1_[0];
         const float sc1 = s1 - scX1_[1] + 0.98f * scY1_[1];
         scX1_[0] = s0; scY1_[0] = sc0;
@@ -246,12 +246,16 @@ class Fx {
         const float det = peak * (1.f - amtN * 0.5f) + rms * (amtN * 0.5f);
         env_ += (det > env_ ? atk_ : rel_) * (det - env_);
 
-        float targetGain = 1.f;
-        if (env_ > th_) {
-          targetGain = powf(env_ / th_, invRatio_ - 1.f);
+        // Sous-échantillonnage du powf tous les 4 échantillons pour économiser le CPU
+        if ((i & 3) == 0) {
+          if (env_ > th_) {
+            cachedTargetGain_ = powf(env_ / th_, invRatio_ - 1.f);
+          } else {
+            cachedTargetGain_ = 1.f;
+          }
         }
-        const float gainCoeff = targetGain < gain_ ? atk_ : rel_;
-        gain_ += gainCoeff * (targetGain - gain_);
+        const float gainCoeff = cachedTargetGain_ < gain_ ? atk_ : rel_;
+        gain_ += gainCoeff * (cachedTargetGain_ - gain_);
 
         const float dry0 = s0;
         const float dry1 = s1;
@@ -259,29 +263,26 @@ class Fx {
         const float comp1 = dry1 * gain_ * makeup_;
         const float mixed0 = (dry0 + mix_ * comp0) * invNorm_;
         const float mixed1 = (dry1 + mix_ * comp1) * invNorm_;
-        s0 = dry0 + compFade_ * (mixed0 - dry0);
-        s1 = dry1 + compFade_ * (mixed1 - dry1);
+        s0 += compFade_ * (mixed0 - dry0);
+        s1 += compFade_ * (mixed1 - dry1);
       }
 
-      // 4. porte avec enveloppe (attaque/release) avant crusher
-      const float gateLvl = fabsf(s0) > fabsf(s1) ? fabsf(s0) : fabsf(s1);
-      const float gateTarget = gateLvl > 0.012f ? 1.f : (gateLvl * 83.f);
-      const float gateCoeff = gateTarget > gateEnv_ ? 0.15f : 0.02f;  // attaque plus rapide
-      gateEnv_ += gateCoeff * (gateTarget - gateEnv_);
+      // 4. porte avec détecteur d'enveloppe (évite la modulation de passage par zéro)
+      const float inLvl = fabsf(s0) > fabsf(s1) ? fabsf(s0) : fabsf(s1);
+      gateDet_ += (inLvl > gateDet_ ? gateDetAtk_ : gateDetRel_) * (inLvl - gateDet_);
+      const float gateTarget = gateDet_ > 0.012f ? 1.f : (gateDet_ * 83.333f);
+      gateEnv_ += (gateTarget > gateEnv_ ? gateAtk_ : gateRel_) * (gateTarget - gateEnv_);
       s0 *= gateEnv_;
       s1 *= gateEnv_;
 
-      // 5. crusher (mid/side : crush surtout le side + asymétrie)
+      // 5. crusher (mid/side : préservation du mono sans offset asymétrique sur side)
       if (crushFade_ > 0.001f) {
         const float mid = 0.5f * (s0 + s1);
-        float side = 0.5f * (s0 - s1);
-        // freeze si touchEnded et crush fort
-        if (touchEnded_ && p_[kCrushRate] > 80) {
-          // hold current
-        } else if (!crusherPrimed_) {
+        const float side = 0.5f * (s0 - s1);
+        if (!crusherPrimed_) {
           ph_ = 0.f;
           held_[0] = bitsOn_ ? quantizeAsym(mid) : mid;
-          held_[1] = bitsOn_ ? quantizeAsym(side * 1.4f) : side;
+          held_[1] = bitsOn_ ? quantizeDither(side * 1.4f) : side;
           prevHeld_[0] = held_[0];
           prevHeld_[1] = held_[1];
           crusherPrimed_ = true;
@@ -292,13 +293,12 @@ class Fx {
             prevHeld_[0] = held_[0];
             prevHeld_[1] = held_[1];
             held_[0] = bitsOn_ ? quantizeAsym(mid) : mid;
-            held_[1] = bitsOn_ ? quantizeAsym(side * 1.4f) : side;
+            held_[1] = bitsOn_ ? quantizeDither(side * 1.4f) : side;
           }
         }
         const float t = ph_;
-        float cMid = prevHeld_[0] + t * (held_[0] - prevHeld_[0]);
-        float cSide = prevHeld_[1] + t * (held_[1] - prevHeld_[1]);
-        // crush mix : plus le rate est haut, plus on mélange le side crushé
+        const float cMid = prevHeld_[0] + t * (held_[0] - prevHeld_[0]);
+        const float cSide = prevHeld_[1] + t * (held_[1] - prevHeld_[1]);
         const float crushMix = clampf(p_[kCrushRate] * 0.01f, 0.f, 1.f);
         const float mixedMid = mid + crushFade_ * (cMid - mid) * 0.3f;
         const float mixedSide = side + crushFade_ * crushMix * (cSide - side);
@@ -309,7 +309,7 @@ class Fx {
         ph_ = 0.f;
       }
 
-      // 6. largeur stéréo uniquement
+      // 6. largeur stéréo
       {
         const float mid = 0.5f * (s0 + s1);
         const float side = 0.5f * (s0 - s1) * 1.1f;
@@ -330,9 +330,9 @@ class Fx {
         s1 *= agGain_;
       }
 
-      // exciter harmonique léger (plus fort en mode tube)
-      {
-        const float exc = (type_ == kTube) ? 0.12f : 0.06f;
+      // exciter harmonique léger (fondu avec saturation)
+      if (satFade_ > 0.001f) {
+        const float exc = satFade_ * ((type_ == kTube) ? 0.12f : 0.06f);
         s0 += exc * fast_tanh(s0 * 2.f);
         s1 += exc * fast_tanh(s1 * 2.f);
       }
@@ -349,7 +349,7 @@ class Fx {
         s1 = y1;
       }
 
-      // 8. soft clip final + garde NaN
+      // 8. soft clip final sans repliement + garde NaN
       float o0 = softClip(s0);
       float o1 = softClip(s1);
       if (!std::isfinite(o0) || !std::isfinite(o1)) {
@@ -379,21 +379,17 @@ class Fx {
     return y;
   }
 
-  inline float satCore(int32_t type, float x, int c) {
+  inline float satCore(int32_t type, float x, int c, float wow) {
     float y;
     switch (type) {
       case kTube: {
-        // bias varie légèrement avec le drive pour plus de contrôle harmonique
         const float bias = kTubeBias * (0.6f + 0.8f * (satG_ / 15.f));
-        y = (fast_tanh(satG_ * x + bias) - fast_tanh(bias)) * tubeNorm_;
+        const float off = fast_tanh(bias);
+        y = (fast_tanh(satG_ * x + bias) - off) * tubeNorm_;
         y = dcBlock(y, 0, c);
         break;
       }
       case kTape: {
-        // wow/flutter très lent
-        wowPhase_ += 0.15f / fs_;
-        if (wowPhase_ > 1.f) wowPhase_ -= 1.f;
-        const float wow = 1.f + 0.004f * sinf(2.f * kPi * wowPhase_);
         y = fast_tanh(satG_ * x * wow) * satNorm_;
         tapeZ_[c] += tapeA_ * (y - tapeZ_[c]);
         y = tapeZ_[c];
@@ -407,15 +403,16 @@ class Fx {
     return y;
   }
 
-  inline float saturate(float x, int c) {
-    if (xf_ >= 1.f) return satCore(type_, x, c);
-    const float a = satCore(typePrev_, x, c);
-    const float b = satCore(type_, x, c);
+  inline float saturate(float x, int c, float wow) {
+    if (xf_ >= 1.f) return satCore(type_, x, c, wow);
+    const float a = satCore(typePrev_, x, c, wow);
+    const float b = satCore(type_, x, c, wow);
     return a + (b - a) * xf_;
   }
 
   inline float distort(float x, int c) {
-    const float u = x * distG_;
+    // Feedback interne dans la boucle de distorsion
+    const float u = (x + 0.12f * distFb_[c]) * distG_;
     const float u1 = distU1_[c];
     const float du = u - u1;
     float y;
@@ -427,12 +424,12 @@ class Fx {
     distU1_[c] = u;
     distZ_[c] += distA_ * (y - distZ_[c]);
     y = distZ_[c];
-    // HP de clarté + feedback léger haute-fréquence
+    // HP de clarté
     const float hp = y - hpX1_[c] + hpA_ * hpY1_[c];
     hpX1_[c] = y;
     hpY1_[c] = hp;
-    const float fb = 0.08f * hp;  // feedback fixe
-    return clampf(hp + fb, -1.2f, 1.2f);
+    distFb_[c] = clampf(hp, -1.f, 1.f);
+    return clampf(hp, -1.2f, 1.2f);
   }
 
   inline float nextDither() {
@@ -453,11 +450,12 @@ class Fx {
   }
 
   void blockUpdate() {
-    // normalisation recalculée avec le gain lissé
     satNorm_ = 1.f / fast_tanh(satG_ > 0.01f ? satG_ : 0.01f);
-    tubeOff_ = fast_tanh(kTubeBias);
-    const float pos = fast_tanh(satG_ + kTubeBias) - tubeOff_;
-    const float neg = tubeOff_ + fast_tanh(satG_ - kTubeBias);
+    // Alignement de la normalisation tube sur le bias dynamique
+    const float bias = kTubeBias * (0.6f + 0.8f * (satG_ / 15.f));
+    tubeOff_ = fast_tanh(bias);
+    const float pos = fast_tanh(satG_ + bias) - tubeOff_;
+    const float neg = tubeOff_ + fast_tanh(satG_ - bias);
     tubeNorm_ = 1.f / (pos > neg ? pos : (neg > 0.01f ? neg : 0.01f));
   }
 
@@ -503,15 +501,14 @@ class Fx {
     makeup_ = powf(10.f, mkDb * 0.05f);
     invNorm_ = 1.f / (1.f + mix_);
 
-    // crusher : free rate ou tempo-synced avec divisions propres
+    // crusher : free rate ou tempo-synced sur harmoniques musicales audibles
     float r = p_[kCrushRate] * 0.01f;
     if (tempo_ > 0.f && r > 0.01f) {
-      // snap vers divisions musicales : 1/2, 1/4, 1/8, 1/16, 1/32, triplets
-      const float snaps[] = {2.f, 4.f, 6.f, 8.f, 12.f, 16.f, 24.f, 32.f};
-      const int idx = static_cast<int>(r * 7.99f);
-      const float div = snaps[idx < 8 ? idx : 7];
-      const float holdSamples = (fs_ * 60.f) / (tempo_ * div);
-      invStep_ = holdSamples > 1.f ? 1.f / holdSamples : 1.f;
+      static const float kMults[8] = {12288.f, 8192.f, 6144.f, 4096.f, 2048.f, 1024.f, 512.f, 256.f};
+      const int idx = clampf(static_cast<int>(r * 7.99f), 0, 7);
+      const float mult = kMults[idx];
+      const float holdSamples = (fs_ * 60.f) / (tempo_ * mult);
+      invStep_ = holdSamples >= 1.f ? 1.f / holdSamples : 1.f;
     } else {
       invStep_ = 1.f / (1.f + 47.f * r * r);
     }
@@ -548,7 +545,7 @@ class Fx {
 
   bool distOn_ = false;
   float distGT_ = 1.f, distG_ = 1.f, distA_ = 0.5f, distAT_ = 0.5f;
-  float distU1_[2] = {0.f, 0.f}, distZ_[2] = {0.f, 0.f};
+  float distU1_[2] = {0.f, 0.f}, distZ_[2] = {0.f, 0.f}, distFb_[2] = {0.f, 0.f};
   float distFade_ = 0.f;
   float hpA_ = 0.01f;
   float hpX1_[2] = {0.f, 0.f}, hpY1_[2] = {0.f, 0.f};
@@ -557,6 +554,7 @@ class Fx {
   float mix_ = 0.f, th_ = 0.5f, makeup_ = 1.f, invNorm_ = 1.f;
   float invRatio_ = 1.f / 12.f;
   float atk_ = 0.01f, rel_ = 0.001f, env_ = 0.f, gain_ = 1.f;
+  float cachedTargetGain_ = 1.f;
   float compFade_ = 0.f;
 
   bool crushOn_ = false, bitsOn_ = false;
@@ -570,8 +568,9 @@ class Fx {
   float preA_ = 0.3f;
   float preZ_[2] = {0.f, 0.f}, deZ_[2] = {0.f, 0.f};
 
-  float gateEnv_ = 0.f;
-  bool touchEnded_ = false;
+  float gateDetAtk_ = 0.01f, gateDetRel_ = 0.001f;
+  float gateAtk_ = 0.01f, gateRel_ = 0.001f;
+  float gateDet_ = 0.f, gateEnv_ = 0.f;
   bool touchActive_ = false;
   float touchX_ = 0.f, touchY_ = 0.f;
 

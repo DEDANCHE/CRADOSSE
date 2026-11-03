@@ -1,5 +1,5 @@
 # Local DSP test targets. For firmware, use the official SDK Makefile in a
-# copy of platform/nts-3_kaoss/dummy-genericfx (see README_STEP3.md).
+# copy of platform/nts-3_kaoss/dummy-genericfx (see README.md).
 CXX ?= c++
 CXXFLAGS ?= -std=c++11 -Wall -Wextra -Wpedantic -Werror -O2
 .PHONY: test clean sdk-check
