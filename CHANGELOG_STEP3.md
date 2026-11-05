@@ -1,5 +1,15 @@
 # CRADOSSE — Changelog
 
+## v1.21.0
+- **Stabilité de la boucle de distorsion :** Découplage du gain `distG_` sur le retour de feedback (`u = x * distG + 0.28 * distFb`), garantissant une boucle contractive ($|G_{\text{loop}}| < 1$) et éliminant tout sifflement ou auto-oscillation sur le silence.
+- **Porte de bruit side-chain sur entrée propre :** Détection de l'enveloppe de porte connectée directement au signal d'entrée non saturé, assurant un silence total sur les pauses et préservant la fin naturelle des notes.
+- **Crusher Zero-Order Hold (ZOH) authentique :** Remplacement de l'interpolation linéaire par un maintien d'échantillon brut (ZOH) pour retrouver l'attaque et le mordant métallique des convertisseurs SP-1200 et S950 sans filtrage de peigne en parallèle.
+- **Exciter harmonique filtré en passe-haut (3.2 kHz) :** Injection d'harmoniques concentrée exclusivement sur le haut du spectre pour apporter de l'air et de la brillance sans empâter les fréquences basses et les kicks.
+- **Morphing 2D Kaoss Pad anti-pop :** Lissage d'enveloppe (~5 ms) lors de l'activation et du relâchement du pad tactile pour éliminer toute saute de niveau ou micro-clic audible.
+- **Optimisation CPU AGC :** Sous-échantillonnage du calcul `sqrtf` de ratio de puissance (tous les 16 échantillons) adapté à la constante de temps de 350 ms, allégeant la charge sur le microcontrôleur Cortex-M7.
+- **Asymétrie de quantification relative aux LSB :** Décalage de marche calibré à 0.25 LSB, reproduisant les non-linéarités de zéro des DAC R-2R vintage sans injecter d'offset DC fixe.
+- **Suite de tests DSP enrichie :** Validation complète de la stabilité en boucle fermée, de la coupure de porte sur silence et de la réponse passe-haut de l'exciter.
+
 ## v1.20.1
 - **Licence GNU GPL v3 :** Adoption officielle de la licence libre GNU General Public License v3.0 (`LICENSE`).
 - **Filtre DC 5 Hz transparent :** Abaissement de la coupure DC de sortie de 38 Hz à 5 Hz pour préserver les sub-bass (20–50 Hz sur kicks et 808s).

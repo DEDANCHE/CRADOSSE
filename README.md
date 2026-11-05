@@ -1,4 +1,4 @@
-# CRADOSSE v1.20.1 — NTS-3 genericfx
+# CRADOSSE v1.21.0 — NTS-3 genericfx
 
 Custom `genericfx` effect unit for the Korg Nu:Tekt NTS-3 kaoss pad kit,
 built with logue SDK v2. The installable file is `cradosse.nts3unit`.
@@ -6,7 +6,7 @@ It is a user effect unit, not device firmware or a firmware update.
 
 ## Version
 
-**v1.20.1** (`0x00011401U`)
+**v1.21.0** (`0x00011500U`)
 
 Developer ID: `DD72` (`0x44443732U`, four ASCII characters).
 
@@ -90,7 +90,7 @@ Values are: **DRIVE / TYPE / DIST / TONE / COMP / MIX / RATE / Bits**.
 
 ## DSP chain
 
-Input → 2D XY morph (Pad X: HF sparkle, Pad Y: drive) → saturation with pre/de-emphasis (Tube / Tape+wow / Transistor) → ADAA distortion (with internal feedback + tone) → parallel compression (ratio 4:1→20:1 with COMP) → adaptive noise gate → mid/side crusher (balanced Mid crunch, mono-safe) → dynamic stereo width → AGC → exciter → transparent 5 Hz DC block → soft clip.
+Input → 2D XY morph with ~5 ms anti-pop slew (Pad X: HF sparkle, Pad Y: drive) → saturation with pre/de-emphasis (Tube / Tape+wow / Transistor) → ADAA distortion (contractive stable feedback + tone + 80 Hz clarity HP) → parallel compression (ratio 4:1→20:1, 150 Hz SC HPF, sub-sampled powf) → adaptive noise gate (keyed on clean input) → mid/side vintage sampler crusher (Zero-Order Hold, LSB-proportional ladder glitch, mono-safe) → dynamic stereo width → AGC (sub-sampled ratio) → harmonic exciter (3.2 kHz high-pass sidechain) → transparent 5 Hz DC block → soft clip.
 
 ## Comp Amount curve
 

@@ -2,18 +2,18 @@
  *  fx.h — CRADOSSE : chaîne pour Korg NTS-3 (genericfx, stéréo, 48 kHz)
  *  SPDX-License-Identifier: GPL-3.0-or-later
  *
- *  Entrée -> XY morph 2D (touch X: éclat / touch Y: drive)
+ *  Entrée -> XY morph 2D lissé (anti-pop pad release, touch X: éclat / touch Y: drive)
  *         -> SATURATION (tube / tape / transistor, crossfade)
  *            avec pré/de-emphasis dynamique
- *         -> DISTORSION (ADAA hard-clip + tone + HP clarté + feedback interne)
- *         -> COMPRESSION PARALLÈLE (peak/RMS, side-chain HP)
- *         -> porte avec détecteur d'enveloppe et seuil adaptatif au drive
- *         -> CRUSHER mid/side (interpolation, dither, punch mid samplers, mono préservé)
- *         -> largeur stéréo dynamique
- *         -> AGC lente (boost limité)
- *         -> exciter harmonique
- *         -> DC block transparent (5 Hz)
- *         -> soft clip final sans repliement
+ *         -> DISTORSION (ADAA hard-clip + tone + HP clarté + feedback interne contractif stable)
+ *         -> COMPRESSION PARALLÈLE (peak/RMS, side-chain HP, auto-makeup)
+ *         -> PORTE ADAPTATIVE (détecteur side-chain sur entrée propre, seuil adaptatif au drive)
+ *         -> CRUSHER vintage sampler (maintien ZOH authentique, punch mid, dither symétrique)
+ *         -> LARGEUR STÉRÉO DYNAMIQUE (100% mono-compatible)
+ *         -> AGC LENTE (boost limité à +6 dB, calcul ratio sous-échantillonné)
+ *         -> EXCITER HARMONIQUE (side-chain passe-haut ~3.2 kHz pour brillance/air sans boue)
+ *         -> DC BLOCK transparent (5 Hz)
+ *         -> SOFT CLIP final sans repliement (normalisé C1, garde NaN)
  *
  *  Chaque étage principal est bypassé / fondu quand son réglage est à zéro.
  *  Aucune mémoire dynamique.
@@ -49,7 +49,7 @@ static inline float clampf(float x, float lo, float hi) {
   return x < lo ? lo : (x > hi ? hi : x);
 }
 
-// tanh rationnel, borné
+// tanh rationnel, borné (Padé [3/2], C1 continu à +-3)
 static inline float fast_tanh(float x) {
   x = clampf(x, -3.f, 3.f);
   const float x2 = x * x;
@@ -82,18 +82,23 @@ class Fx {
     stageFadeA_ = 1.f - expf(-1.f / (0.008f * fs));       // ~8 ms stage crossfade
     dcR_ = 1.f - (2.f * kPi * 10.f / fs);
     dcOutR_ = 1.f - (2.f * kPi * 5.f / fs);               // DC block de sortie ~5 Hz (préserve sub-bass)
-    atk_ = 1.f - expf(-1.f / (0.003f * fs));   // ~3 ms
-    rel_ = 1.f - expf(-1.f / (0.080f * fs));   // ~80 ms
+    atk_ = 1.f - expf(-1.f / (0.003f * fs));              // ~3 ms
+    rel_ = 1.f - expf(-1.f / (0.080f * fs));              // ~80 ms
     // pré/de-emphasis ~3 kHz shelf léger
     preA_ = 1.f - expf(-2.f * kPi * 3000.f / fs);
     // HP de clarté post-dist ~80 Hz
     hpA_ = expf(-2.f * kPi * 80.f / fs);
 
-    // Détecteur et lissage de porte
-    gateDetAtk_ = 1.f - expf(-1.f / (0.002f * fs));   // ~2 ms
-    gateDetRel_ = 1.f - expf(-1.f / (0.060f * fs));   // ~60 ms
-    gateAtk_ = 1.f - expf(-1.f / (0.003f * fs));      // ~3 ms
-    gateRel_ = 1.f - expf(-1.f / (0.040f * fs));      // ~40 ms
+    // Détecteur et lissage de porte (side-chain sur entrée propre)
+    gateDetAtk_ = 1.f - expf(-1.f / (0.002f * fs));       // ~2 ms
+    gateDetRel_ = 1.f - expf(-1.f / (0.060f * fs));       // ~60 ms
+    gateAtk_ = 1.f - expf(-1.f / (0.003f * fs));          // ~3 ms
+    gateRel_ = 1.f - expf(-1.f / (0.040f * fs));          // ~40 ms
+
+    // Exciter HP ~3.2 kHz
+    excA_ = 1.f - expf(-2.f * kPi * 3200.f / fs);
+    // Touch smoothing ~5 ms (évite tout pop au relâchement)
+    touchSmoothA_ = 1.f - expf(-1.f / (0.005f * fs));
 
     // Défauts synchronisés avec Preset 0 CLEAN
     static const int32_t kDefaults[kNumParams] = {0, 22, 0, 0, 68, 15, 35, 0};
@@ -112,12 +117,12 @@ class Fx {
       tapeZ_[c] = 0.f;
       distU1_[c] = distZ_[c] = distFb_[c] = 0.f;
       held_[c] = 0.f;
-      prevHeld_[c] = 0.f;
       preZ_[c] = 0.f;
       deZ_[c] = 0.f;
       hpX1_[c] = hpY1_[c] = 0.f;
       scX1_[c] = scY1_[c] = 0.f;
       outDcX_[c] = outDcY_[c] = 0.f;
+      excZ_[c] = 0.f;
     }
     env_ = 0.f;
     rmsEnv_ = 0.f;
@@ -126,6 +131,7 @@ class Fx {
     ph_ = 0.f;
     agIn_ = agOut_ = 0.f;
     agGain_ = 1.f;
+    cachedTargetAg_ = 1.f;
     xf_ = 1.f;
     pendingTypeValid_ = false;
     pendingType_ = type_;
@@ -136,6 +142,9 @@ class Fx {
     gateDet_ = 0.f;
     gateEnv_ = 0.f;
     wowPhase_ = 0.f;
+    touchEnv_ = 0.f;
+    touchSmoothX_ = 0.f;
+    touchSmoothY_ = 0.f;
   }
 
   void setParam(uint8_t id, int32_t v) {
@@ -164,6 +173,8 @@ class Fx {
     touchY_ = yNorm;
   }
 
+  float getGateEnv() const { return gateEnv_; }
+
   void process(const float *in, float *out, uint32_t frames) {
     if (frames == 0) return;
     blockUpdate();
@@ -174,15 +185,21 @@ class Fx {
     const float wow = 1.f + 0.004f * sinf(2.f * kPi * wowPhase_);
 
     for (uint32_t i = 0; i < frames; ++i) {
-      float s0 = in[2 * i];
-      float s1 = in[2 * i + 1];
-      agIn_ += agA_ * (0.5f * (s0 * s0 + s1 * s1) - agIn_);
+      const float sClean0 = in[2 * i];
+      const float sClean1 = in[2 * i + 1];
+      float s0 = sClean0;
+      float s1 = sClean1;
+      agIn_ += agA_ * (0.5f * (sClean0 * sClean0 + sClean1 * sClean1) - agIn_);
 
-      // XY morph 2D : Y pousse le drive/gain, X apporte de l'éclat harmonique
-      if (touchActive_) {
-        s0 *= 1.f + 0.08f * touchY_;
-        s1 *= 1.f + 0.08f * touchY_;
-        const float touchEdge = 0.04f * touchX_;
+      // XY morph 2D lissé (~5 ms) : anti-pop sur relâchement du pad
+      touchEnv_ += touchSmoothA_ * ((touchActive_ ? 1.f : 0.f) - touchEnv_);
+      touchSmoothX_ += touchSmoothA_ * (touchX_ - touchSmoothX_);
+      touchSmoothY_ += touchSmoothA_ * (touchY_ - touchSmoothY_);
+      if (touchEnv_ > 0.0005f) {
+        const float yBoost = 1.f + 0.08f * touchSmoothY_ * touchEnv_;
+        s0 *= yBoost;
+        s1 *= yBoost;
+        const float touchEdge = 0.04f * touchSmoothX_ * touchEnv_;
         s0 += touchEdge * fast_tanh(s0 * 3.f);
         s1 += touchEdge * fast_tanh(s1 * 3.f);
       }
@@ -226,7 +243,7 @@ class Fx {
         }
       }
 
-      // 2. distorsion + mix parallèle + feedback interne
+      // 2. distorsion + mix parallèle + feedback interne stable
       if (distFade_ > 0.001f) {
         float d0 = distort(s0, 0);
         float d1 = distort(s1, 1);
@@ -272,9 +289,9 @@ class Fx {
         s1 += compFade_ * (mixed1 - dry1);
       }
 
-      // 4. porte avec détecteur d'enveloppe et seuil adaptatif au drive
-      const float inLvl = fabsf(s0) > fabsf(s1) ? fabsf(s0) : fabsf(s1);
-      gateDet_ += (inLvl > gateDet_ ? gateDetAtk_ : gateDetRel_) * (inLvl - gateDet_);
+      // 4. porte avec détecteur side-chain sur l'entrée propre et seuil adaptatif au drive
+      const float cleanLvl = fabsf(sClean0) > fabsf(sClean1) ? fabsf(sClean0) : fabsf(sClean1);
+      gateDet_ += (cleanLvl > gateDet_ ? gateDetAtk_ : gateDetRel_) * (cleanLvl - gateDet_);
       const float driveNorm = (satG_ - 0.1f) * (1.f / 15.f) + (distG_ - 1.f) * (1.f / 39.f);
       const float gateTh = 0.002f + 0.010f * clampf(driveNorm, 0.f, 1.f);
       const float invGateTh = 1.f / gateTh;
@@ -283,7 +300,7 @@ class Fx {
       s0 *= gateEnv_;
       s1 *= gateEnv_;
 
-      // 5. crusher (mid/side : punch équilibré sur le Mid, dither symétrique sur le Side)
+      // 5. crusher (mid/side : punch ZOH vintage sampler sur le Mid, dither symétrique sur le Side)
       if (crushFade_ > 0.001f) {
         const float mid = 0.5f * (s0 + s1);
         const float side = 0.5f * (s0 - s1);
@@ -291,22 +308,18 @@ class Fx {
           ph_ = 0.f;
           held_[0] = bitsOn_ ? quantizeAsym(mid) : mid;
           held_[1] = bitsOn_ ? quantizeDither(side * 1.4f) : side;
-          prevHeld_[0] = held_[0];
-          prevHeld_[1] = held_[1];
           crusherPrimed_ = true;
         } else {
           ph_ += invStep_;
           if (ph_ >= 1.f) {
             ph_ -= 1.f;
-            prevHeld_[0] = held_[0];
-            prevHeld_[1] = held_[1];
             held_[0] = bitsOn_ ? quantizeAsym(mid) : mid;
             held_[1] = bitsOn_ ? quantizeDither(side * 1.4f) : side;
           }
         }
-        const float t = ph_;
-        const float cMid = prevHeld_[0] + t * (held_[0] - prevHeld_[0]);
-        const float cSide = prevHeld_[1] + t * (held_[1] - prevHeld_[1]);
+        // Zero-Order Hold authentique (maintien d'échantillon SP-1200 / S950 sans lissage de phase)
+        const float cMid = held_[0];
+        const float cSide = held_[1];
         const float crushMix = clampf(p_[kCrushRate] * 0.01f, 0.f, 1.f);
         const float midMix = crushMix * 0.85f;
         const float mixedMid = mid + crushFade_ * midMix * (cMid - mid);
@@ -318,7 +331,7 @@ class Fx {
         ph_ = 0.f;
       }
 
-      // 6. largeur stéréo dynamique liée à l'activité des étages
+      // 6. largeur stéréo dynamique liée à l'activité des étages (100% mono-compatible)
       {
         const float mid = 0.5f * (s0 + s1);
         const float widthBoost = 1.f + 0.12f * clampf(satFade_ + distFade_ * 0.5f + crushFade_ * 0.5f, 0.f, 1.f);
@@ -327,27 +340,34 @@ class Fx {
         s1 = mid - side;
       }
 
-      // 7. AGC lente, boost limité à ~+6 dB (side-chain sur l'entrée)
+      // 7. AGC lente, boost limité à ~+6 dB (side-chain sur l'entrée, ratio sous-échantillonné)
       const float outPower = 0.5f * (s0 * s0 + s1 * s1);
       agOut_ += agA_ * (outPower - agOut_);
       if (agOn_) {
-        float targetAg = 1.f;
-        if (agIn_ > 1e-7f && agOut_ > 1e-9f) {
-          targetAg = clampf(sqrtf(agIn_ / agOut_), 0.25f, 2.f);
+        if ((i & 15) == 0) {
+          if (agIn_ > 1e-7f && agOut_ > 1e-9f) {
+            cachedTargetAg_ = clampf(sqrtf(agIn_ / agOut_), 0.25f, 2.f);
+          } else {
+            cachedTargetAg_ = 1.f;
+          }
         }
-        agGain_ += agGainA_ * (targetAg - agGain_);
+        agGain_ += agGainA_ * (cachedTargetAg_ - agGain_);
         s0 *= agGain_;
         s1 *= agGain_;
       }
 
-      // exciter harmonique léger (fondu avec saturation)
+      // 8. exciter harmonique avec side-chain passe-haut ~3.2 kHz (air / brillance sans boue basse fréquence)
       if (satFade_ > 0.001f) {
-        const float exc = satFade_ * ((type_ == kTube) ? 0.12f : 0.06f);
-        s0 += exc * fast_tanh(s0 * 2.f);
-        s1 += exc * fast_tanh(s1 * 2.f);
+        const float exc = satFade_ * ((type_ == kTube) ? 0.14f : 0.08f);
+        excZ_[0] += excA_ * (s0 - excZ_[0]);
+        excZ_[1] += excA_ * (s1 - excZ_[1]);
+        const float hp0 = s0 - excZ_[0];
+        const float hp1 = s1 - excZ_[1];
+        s0 += exc * fast_tanh(hp0 * 2.5f);
+        s1 += exc * fast_tanh(hp1 * 2.5f);
       }
 
-      // output DC block transparent (~5 Hz)
+      // 9. output DC block transparent (~5 Hz)
       {
         const float y0 = s0 - outDcX_[0] + dcOutR_ * outDcY_[0];
         outDcX_[0] = s0;
@@ -359,7 +379,7 @@ class Fx {
         s1 = y1;
       }
 
-      // 8. soft clip final sans repliement + garde NaN
+      // 10. soft clip final sans repliement + garde NaN
       float o0 = softClip(s0);
       float o1 = softClip(s1);
       if (!std::isfinite(o0) || !std::isfinite(o1)) {
@@ -421,8 +441,8 @@ class Fx {
   }
 
   inline float distort(float x, int c) {
-    // Feedback interne dans la boucle de distorsion
-    const float u = (x + 0.12f * distFb_[c]) * distG_;
+    // Feedback interne stable dans la boucle de distorsion (|G_loop| < 1)
+    const float u = x * distG_ + 0.28f * distFb_[c];
     const float u1 = distU1_[c];
     const float du = u - u1;
     float y;
@@ -448,9 +468,9 @@ class Fx {
   }
 
   inline float quantizeAsym(float x) {
-    // dither + légère asymétrie
+    // dither + légère asymétrie d'échelle LSB (DAC R-2R vintage glitch sans offset DC)
     const float d = nextDither();
-    const float biased = x + (x >= 0.f ? 0.02f : -0.01f);
+    const float biased = x + (x >= 0.f ? 0.25f * invLevels_ : -0.25f * invLevels_);
     return floorf((biased + d) * levels_ + 0.5f) * invLevels_;
   }
 
@@ -544,7 +564,7 @@ class Fx {
 
   bool agOn_ = false;
   float agA_ = 0.0001f, agGainA_ = 0.001f;
-  float agIn_ = 0.f, agOut_ = 0.f, agGain_ = 1.f;
+  float agIn_ = 0.f, agOut_ = 0.f, agGain_ = 1.f, cachedTargetAg_ = 1.f;
 
   bool satOn_ = false;
   float satGT_ = 0.1f, satG_ = 0.1f, satNorm_ = 1.f, tubeOff_ = 0.f, tubeNorm_ = 1.f;
@@ -571,7 +591,7 @@ class Fx {
   int32_t sceneBits_ = 16;
   float invStep_ = 1.f, ph_ = 0.f, levels_ = 32768.f, invLevels_ = 1.f / 32768.f;
   bool crusherPrimed_ = false;
-  float held_[2] = {0.f, 0.f}, prevHeld_[2] = {0.f, 0.f};
+  float held_[2] = {0.f, 0.f};
   float crushFade_ = 0.f;
   uint32_t ditherState_ = 0U;
 
@@ -581,8 +601,13 @@ class Fx {
   float gateDetAtk_ = 0.01f, gateDetRel_ = 0.001f;
   float gateAtk_ = 0.01f, gateRel_ = 0.001f;
   float gateDet_ = 0.f, gateEnv_ = 0.f;
+
   bool touchActive_ = false;
   float touchX_ = 0.f, touchY_ = 0.f;
+  float touchEnv_ = 0.f, touchSmoothX_ = 0.f, touchSmoothY_ = 0.f, touchSmoothA_ = 0.01f;
+
+  float excA_ = 0.3f;
+  float excZ_[2] = {0.f, 0.f};
 
   float scX1_[2] = {0.f, 0.f}, scY1_[2] = {0.f, 0.f};
   float rmsEnv_ = 0.f;

@@ -240,6 +240,67 @@ static bool touch2DMorphTest() {
   return finiteAndBounded(out) && energy(out) > 0.01;
 }
 
+static bool distortionFbStabilityTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 0);
+  fx.setParam(satfx::kDistDrive, 100);
+  fx.setParam(satfx::kDistTone, 50);
+  const unsigned n = 48000;
+  std::vector<float> impulse(n * 2, 0.f), out1(n * 2), silence(n * 2, 0.f), out2(n * 2);
+  impulse[0] = impulse[1] = 0.8f;
+  fx.process(impulse.data(), out1.data(), 4800);
+  fx.process(silence.data(), out2.data(), n);
+  float lateMax = 0.f;
+  for (unsigned i = n; i < n * 2; ++i) {
+    float a = std::fabs(out2[i]);
+    if (a > lateMax) lateMax = a;
+  }
+  return lateMax < 1e-4f;
+}
+
+static bool gateCleanSidechainTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 90);
+  fx.setParam(satfx::kDistDrive, 90);
+  const unsigned n = 48000;
+  std::vector<float> audio(4800 * 2, 0.5f), silence(n * 2, 0.f), out(n * 2);
+  fx.process(audio.data(), out.data(), 4800);
+  fx.process(silence.data(), out.data(), n);
+  return fx.getGateEnv() < 0.001f;
+}
+
+static bool exciterHpSubBassTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 0);
+  const unsigned n = 4800;
+  std::vector<float> in(n * 2), out(n * 2);
+  for (unsigned i = 0; i < n; ++i) {
+    in[2 * i] = in[2 * i + 1] = 0.5f * std::sin(2.f * satfx::kPi * 50.f * i / 48000.f);
+  }
+  fx.process(in.data(), out.data(), n);
+  return finiteAndBounded(out) && energy(out, n / 2) > 0.01;
+}
+
+static bool touchReleaseAntiPopTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setTouchActive(true, 0.8f, 1.0f);
+  const unsigned n = 4800;
+  std::vector<float> in(n * 2, 0.3f), out(n * 2);
+  fx.process(in.data(), out.data(), n);
+  fx.setTouchActive(false, 0.8f, 1.0f);
+  fx.process(in.data(), out.data(), n);
+  float maxDelta = 0.f;
+  for (unsigned i = 1; i < 64; ++i) {
+    float d = std::fabs(out[2 * i] - out[2 * (i - 1)]);
+    if (d > maxDelta) maxDelta = d;
+  }
+  return maxDelta < 0.01f;
+}
+
 int main() {
   const struct {
     const char* name;
@@ -257,6 +318,10 @@ int main() {
     {"Sub-bass 30 Hz DC block transparency", subBass30HzTest},
     {"Dynamic gate clean tail response", dynamicGateCleanTailTest},
     {"2D touch XY morph", touch2DMorphTest},
+    {"Distortion feedback stability on silence", distortionFbStabilityTest},
+    {"Noise gate clean sidechain shut", gateCleanSidechainTest},
+    {"Exciter HP sub-bass preservation", exciterHpSubBassTest},
+    {"Touch 2D release anti-pop smoothness", touchReleaseAntiPopTest},
   };
   bool passed = true;
   for (const auto& test : tests) {
