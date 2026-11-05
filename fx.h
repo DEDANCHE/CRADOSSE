@@ -40,7 +40,7 @@ enum Param : uint8_t {
 enum SatType : int32_t { kTube = 0, kTape = 1, kTransistor = 2 };
 
 static constexpr int32_t kParamMin[kNumParams] = {0, 0, 0, 0, 0, 0, 0, 0};
-static constexpr int32_t kParamMax[kNumParams] = {18, 100, 2, 100, 100, 100, 100, 100};
+static constexpr int32_t kParamMax[kNumParams] = {19, 100, 2, 100, 100, 100, 100, 100};
 
 static constexpr float kPi = 3.14159265f;
 static constexpr float kTubeBias = 0.4f;

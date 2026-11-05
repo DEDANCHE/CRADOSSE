@@ -27,12 +27,12 @@ const __unit_header genericfx_unit_header_t unit_header = {
         .api = UNIT_API_VERSION,
         .dev_id = 0x44443732U,   // "DD72"
         .unit_id = 0x00000001U,
-        .version = 0x00011500U,  // v1.21.0
+        .version = 0x00011600U,  // v1.22.0
         .name = "CRADOSSE",
         .num_params = 8,
         .params = {
             // min, max, center, init, type, frac, frac_mode, reserved, name
-            {0, 18, 0, 0, k_unit_param_type_strings, 0, 0, 0, {"PRESETS"}},      // 0 : preset
+            {0, 19, 0, 0, k_unit_param_type_strings, 0, 0, 0, {"PRESETS"}},      // 0 : preset (0-19)
             {0, 100, 0, 22, k_unit_param_type_percent, 0, 0, 0, {"DRIVE"}},      // 1 : drive saturation
             {0, 2, 0, 0, k_unit_param_type_strings, 0, 0, 0, {"TYPE"}},          // 2 : TUBE / TAPE / TRANS
             {0, 100, 0, 0, k_unit_param_type_percent, 0, 0, 0, {"DIST"}},        // 3 : drive distorsion
@@ -44,7 +44,7 @@ const __unit_header genericfx_unit_header_t unit_header = {
     },
     .default_mappings = {
         // assign, curve, curve_polarity, min, max, value
-        {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 18, 0},    // PRESETS
+        {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 19, 0},    // PRESETS
         {k_genericfx_param_assign_y, k_genericfx_curve_exp, k_genericfx_curve_unipolar, 0, 100, 22},        // DRIVE <- pad Y
         {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 2, 0},     // TYPE
         {k_genericfx_param_assign_depth, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 0},  // DIST <- slider

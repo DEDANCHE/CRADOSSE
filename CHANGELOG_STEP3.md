@@ -1,5 +1,22 @@
 # CRADOSSE — Changelog
 
+## v1.22.0
+- **Refonte et organisation des Presets (20 presets en 5 banques) :**
+  - **Banque 1 : Studio & Warmth** (`CLEAN`, `VOCAL`, `TAPE`, `DRUM`)
+  - **Banque 2 : Vintage Analog Color & Crunch** (`CASSET`, `SUB808`, `ACID`, `RODENT`)
+  - **Banque 3 : Samplers de Légende** (`MPC60`, `S950`, `SP1200`, `MIRAGE`)
+  - **Banque 4 : Lo-Fi Digital & Chiptune** (`RADIO`, `GAME8`, `LOFI8`, `CRUSH4`)
+  - **Banque 5 : Heavy Distortion & Destruction** (`FUZZ`, `PUNCH`, `HEAVY`, `DEST`)
+- **Nouveaux archétypes sonores majeurs :**
+  - `SUB808` : Saturation tube harmonique pour faire percer les kicks et 808s sans perte d'infra-basse.
+  - `CASSET` : Texture cassette 4-pistes chaude avec amortissement doux et wow analogique.
+  - `ACID` : Overdrive mordant pour lignes de basse 303 et synthés résonants.
+  - `RODENT` : Distorsion op-amp hard-clip inspirée des pédales vintage ProCo RAT.
+  - `RADIO` : Filtrage passe-bande et grain médium typé talkie-walkie / radio AM pour les breaks et montées.
+  - `MIRAGE` : Grain brut 8-bit de l'Ensoniq Mirage (1984) avec rondeur de filtrage analogique.
+  - `GAME8` : Chiptune 8-bit brillant style Game Boy / NES.
+- **Suppression des doublons :** Retrait de `SOFT` (quasi-identique à `CLEAN`) et consolidation des trois presets 4-bit vers le percutant `CRUSH4`.
+
 ## v1.21.0
 - **Stabilité de la boucle de distorsion :** Découplage du gain `distG_` sur le retour de feedback (`u = x * distG + 0.28 * distFb`), garantissant une boucle contractive ($|G_{\text{loop}}| < 1$) et éliminant tout sifflement ou auto-oscillation sur le silence.
 - **Porte de bruit side-chain sur entrée propre :** Détection de l'enveloppe de porte connectée directement au signal d'entrée non saturé, assurant un silence total sur les pauses et préservant la fin naturelle des notes.

@@ -18,38 +18,36 @@ static int s_scene = 0;
 static bool s_edited = false;
 
 static void applyScene(int scene) {
-  // 19 presets, grouped. Columns: DRIVE TYPE DIST TONE COMP MIX RATE
-  static const int32_t kScenes[19][7] = {
-    // Clean / soft
+  // 20 presets, 5 banques de 4. Colonnes : DRIVE TYPE DIST TONE COMP MIX RATE
+  static const int32_t kScenes[20][7] = {
+    // Banque 1 : Studio & Warmth
     {22, 0,  0, 68, 15, 35,  0},  // 0 CLEAN
-    {32, 0,  4, 78, 12, 28,  0},  // 1 SOFT
-    {28, 0,  8, 82, 50, 22,  0},  // 2 VOCAL
-    {18, 1,  0, 62,  8, 18, 12},  // 3 AMBI
-    // Tape / body
-    {42, 1, 12, 58, 32, 48,  8},  // 4 TAPE
-    {48, 1, 22, 52, 78, 28,  4},  // 5 DRUM
-    // Crunch / fuzz
-    {58, 2, 42, 72, 48, 42, 18},  // 6 CRNCH
-    {68, 2, 58, 42, 42, 52, 22},  // 7 FUZZ
-    // Compression / heavy
-    {38, 0, 18, 62, 72, 32,  0},  // 8 PUNCH
-    {82, 0, 72, 52, 68, 38, 48},  // 9 HEAVY
-    // Classic 12-bit samplers
-    {38, 2, 12, 58, 28, 38, 32},  // 10 MPC60
-    {48, 1, 18, 50, 32, 42, 42},  // 11 S950
-    {52, 2, 22, 38, 34, 44, 58},  // 12 SP1200
-    // Lo-fi 8-bit
-    {48, 2, 28, 38, 38, 48, 62},  // 13 LOFI8
-    {38, 1, 18, 46, 22, 42, 52},  // 14 BIT8
-    // Lo-fi 4-bit
-    {52, 2, 32, 32, 28, 58, 68},  // 15 LOFI4
-    {62, 0, 38, 28, 32, 48, 72},  // 16 BIT4
-    {72, 2, 48, 22, 38, 52, 82},  // 17 CRUSH4
-    // Destroy
-    {92, 2, 88, 32, 62, 48, 78},  // 18 DEST
+    {28, 0,  6, 82, 45, 25,  0},  // 1 VOCAL
+    {42, 1, 10, 58, 30, 45,  6},  // 2 TAPE
+    {48, 1, 22, 52, 78, 32,  4},  // 3 DRUM
+    // Banque 2 : Analog Color & Crunch
+    {58, 1, 16, 46, 38, 52, 12},  // 4 CASSET
+    {44, 0, 12, 64, 62, 38,  0},  // 5 SUB808
+    {68, 2, 48, 76, 36, 44, 16},  // 6 ACID
+    {74, 2, 62, 44, 42, 50, 18},  // 7 RODENT
+    // Banque 3 : Samplers de Légende
+    {36, 2, 12, 60, 26, 36, 32},  // 8 MPC60
+    {46, 1, 18, 50, 32, 42, 44},  // 9 S950
+    {54, 2, 24, 38, 34, 46, 58},  // 10 SP1200
+    {48, 2, 20, 42, 28, 42, 52},  // 11 MIRAGE
+    // Banque 4 : Lo-Fi Digital & Chiptune
+    {62, 2, 38, 28, 55, 60, 38},  // 12 RADIO
+    {42, 2, 18, 72, 22, 48, 65},  // 13 GAME8
+    {48, 1, 24, 40, 34, 48, 62},  // 14 LOFI8
+    {68, 2, 44, 28, 32, 54, 76},  // 15 CRUSH4
+    // Banque 5 : Heavy & Extreme
+    {65, 2, 55, 40, 40, 52, 22},  // 16 FUZZ
+    {38, 0, 18, 62, 75, 34,  0},  // 17 PUNCH
+    {84, 0, 70, 52, 65, 40, 46},  // 18 HEAVY
+    {92, 2, 86, 34, 60, 50, 78},  // 19 DEST
   };
-  static const int32_t kBits[19] = {16, 16, 16, 14, 14, 16, 12, 12, 16, 10, 12, 12, 12, 8, 8, 4, 4, 4, 6};
-  if (scene < 0 || scene > 18) scene = 0;
+  static const int32_t kBits[20] = {16, 16, 14, 16, 12, 16, 12, 12, 12, 12, 12, 8, 10, 8, 8, 4, 12, 16, 10, 6};
+  if (scene < 0 || scene > 19) scene = 0;
   for (int i = 0; i < 7; ++i)
     s_fx.setParam(static_cast<uint8_t>(i + 1), kScenes[scene][i]);
   s_fx.setParam(satfx::kScene, scene);
@@ -93,7 +91,7 @@ __unit_callback void unit_set_param_value(uint8_t id, int32_t value) {
   if (id >= satfx::kNumParams) return;
   if (id == satfx::kScene) {
     if (value < 0) value = 0;
-    if (value > 18) value = 18;
+    if (value > 19) value = 19;
     s_scene = value;
     applyScene(s_scene);
     return;
@@ -111,13 +109,13 @@ __unit_callback int32_t unit_get_param_value(uint8_t id) {
 __unit_callback const char *unit_get_param_str_value(uint8_t id, int32_t value) {
   static const char *const kTypes[] = {"TUBE", "TAPE", "TRANS"};
   static const char *const kScenes[] = {
-    "CLEAN", "SOFT", "VOCAL", "AMBI", "TAPE", "DRUM",
-    "CRNCH", "FUZZ", "PUNCH", "HEAVY", "MPC60", "S950",
-    "SP1200", "LOFI8", "BIT8", "LOFI4", "BIT4", "CRUSH4", "DEST"
+    "CLEAN", "VOCAL", "TAPE", "DRUM", "CASSET", "SUB808",
+    "ACID", "RODENT", "MPC60", "S950", "SP1200", "MIRAGE",
+    "RADIO", "GAME8", "LOFI8", "CRUSH4", "FUZZ", "PUNCH", "HEAVY", "DEST"
   };
   static char s_sceneBuf[16];
   if (id == satfx::kSatType && value >= 0 && value <= 2) return kTypes[value];
-  if (id == satfx::kScene && value >= 0 && value <= 18) {
+  if (id == satfx::kScene && value >= 0 && value <= 19) {
     if (s_edited && value == s_scene) {
       char *p = s_sceneBuf;
       const char *src = kScenes[value];
@@ -153,7 +151,7 @@ __unit_callback void unit_touch_event(uint8_t id, uint8_t phase, uint32_t x, uin
     // double-tap window ~300 ms (300 ms * 48 kHz ≈ 14400 samples)
     const uint32_t window = 14400;
     if (isQuickTap && s_lastTouchEndTick != 0 && (s_tick - s_lastTouchEndTick) < window) {
-      s_scene = (s_scene + 1) % 19;
+      s_scene = (s_scene + 1) % 20;
       applyScene(s_scene);
       s_lastTouchEndTick = 0;  // Empêche le déclenchement en cascade sur 3e tap
     } else {
