@@ -1,4 +1,4 @@
-# CRADOSSE v1.23.0 — NTS-3 genericfx
+# CRADOSSE v1.24.0 — NTS-3 genericfx
 
 Custom `genericfx` effect unit for the Korg Nu:Tekt NTS-3 kaoss pad kit,
 built with logue SDK v2. The installable file is `cradosse.nts3unit`.
@@ -6,7 +6,7 @@ It is a user effect unit, not device firmware or a firmware update.
 
 ## Version
 
-**v1.23.0** (`0x00011700U`)
+**v1.24.0** (`0x00011800U`)
 
 Developer ID: `DD72` (`0x44443732U`, four ASCII characters).
 

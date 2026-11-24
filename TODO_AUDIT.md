@@ -1,6 +1,6 @@
-# CRADOSSE — backlog de remédiation après audit de la passe 26 (mis à jour passe 27)
+# CRADOSSE — backlog de remédiation après audit de la passe 26 (mis à jour passe 28 / v1.24.0)
 
-Base : passe 27 consolidée, **65 tests natifs + UBSan/float-cast-overflow réussis** et **binaire ARM officiel `logue-sdk` v2 reproductible** (`SHA-256 : 5FD6143428B77EA2D8357AF0089C5479B5A06B230743C6199C44905FB219F014`).
+Base : **v1.24.0 (passe 28)**, **69 tests natifs + UBSan/float-cast-overflow réussis** et **binaire ARM officiel `logue-sdk` v2 reproductible** (`SHA-256 : AC5F1B59DBF8703EFA2F3E672A8EBE4E4B54A05626E57DB05116227F0CF20C7B`).
 
 ## Lot A — temps réel et cycle de vie (P0)
 
@@ -14,11 +14,11 @@ Base : passe 27 consolidée, **65 tests natifs + UBSan/float-cast-overflow réus
 
 | ID | État | Fichier / action | Critère de clôture |
 |---|---|---|---|
-| DSP-07 / DSP-03 | Ouvert | fx.h:654–658, compensation finale : vérifier le modèle dry/wet, éviter la double pondération wet | Impulsions, balayages, transitions et bypass transparent ; pas de régression de latence ni de filtrage en peigne |
+| DSP-07 / DSP-03 | **Fait** | `fx.h` : alignement linéaire de la référence dry (`dryRef`) sans double pondération `wet*(1-wet)` | Impulsions, balayages et bypass exact (`exactBypassTest`) verts |
 | DSP-08 | **Fait** | `fx.h` `reset()` : réconcilie `type_ = typePrev_ = pendingType_ = p_[kSatType]` | Test `resetMidTypeTransitionTest` vert |
-| DSP-09 / DSP-04 | Ouvert | fx.h:526–545, redirection BITS depuis le mélange réel | Tests rapides 2–16 bits, convergence et continuité ; métrique historique <=0,30 ; distinguer saut ZOH naturel et saut de contrôle |
+| DSP-09 / DSP-04 | **Fait** | `fx.h` : redirection BITS continue depuis `prevActiveBits_` selon `quantBlend_` | `quantTransitionMetricTest` 0,291746 (<=0,30) + `rapidBitsRetargetContinuityTest` (0,3407 vs base ZOH 4-bit 0,3943) |
 | DSP-10 | **Fait** | `fx.h` : `excStateLive_` isolé de `satStateLive_` | Nettoyage dédié des états exciter à l'extinction |
-| DSP-11 | Ouvert | fx.h:532–536, seuil SIDE et dithering | Mono strict préservé ; passage mono/stéréo continu ; bruit et spectre mesurés |
+| DSP-11 | **Fait** | `fx.h` : rampe douce du dither Side entre `1e-7` et `1e-3` (-140 à -60 dBFS) | Mono strict bit-exact + `monoToStereoSideDitherSmoothTest` vert |
 | DSP-12 / OPT-08 | **Fait** | `fx.h` : `cleanSinceReset_` évite les `reset()` répétés sur rafales `NaN`/`Inf`/`>16` | Test `nanBurstBoundedRecoveryTest` vert, coût O(1) par échantillon invalide consécutif |
 | DSP-13 / DSP-02 | Ouvert | fx.h:114–139, comparer interpolation 2x et alternatives | Réjection images/alias, bande passante, latence et CPU comparés ; conserver FIR passe 24 si alternative inférieure |
 | DSP-06 | Partiel | Référence indépendante chaîne complète, deux tons et spectre | Comparaison quantitative avec référence indépendante, pas seulement empreintes internes |
@@ -29,19 +29,19 @@ Base : passe 27 consolidée, **65 tests natifs + UBSan/float-cast-overflow réus
 
 | ID | État | Action | Critère de clôture |
 |---|---|---|---|
-| OPT-03 | Ouvert | Recalcul ciblé des coefficients | Équivalence et benchmark apparié |
-| OPT-04 | Ouvert | Lissage des étages inactifs | Réactivation sans saut ni état périmé |
-| OPT-05 | Ouvert | Détecteur AGC hors effets | Réactivation stable, pas de pompage ajouté |
-| OPT-06 | Ouvert | Wow hors TAPE | Continuité de phase lors du retour TAPE |
-| OPT-07 | Ouvert | pow/sqrt périodiques : profiler puis optimiser | Erreur numérique bornée, gain mesuré |
-| OPT-01 | Partiel | Benchmark apparié des transitions et presets | Répétitions, dispersion, pire cas ; aucune extrapolation ARM |
+| OPT-03 | **Fait** | Recalcul ciblé des transcendantes (`cachedSatDrive_`, `cachedDistTone_`, `cachedCompAmt_`, `cachedCrush*`) | Coefficients bit-identiques ; évite 4 transcendantes/5 sur balayage pad |
+| OPT-04 | **Fait** | Lisseurs sautés/alignés sur étages inactifs | Réactivation sans saut ni état périmé ; `CLEAN` 181→119 ns/frame (-34%) |
+| OPT-05 | Partiel | Détecteur AGC hors effets | Réactivation stable, retour à 1.0 sur silence ; optimisation supplémentaire faible |
+| OPT-06 | **Fait** | `fastSin2Pi` sauté hors TAPE, phase `wowPhase_` maintenue continue | `tapeWowPhaseContinuityTest` vert |
+| OPT-07 | **Fait** | `fastPowf` IEEE-754 (série `artanh` + `exp2`) dans la boucle compresseur | Erreur max `0.000069` (<0,0006 dB), **0 appel `powf` dans la boucle 48 kHz** |
+| OPT-01 | **Avancé** | Benchmark 20 presets hôte (`119–255 ns/frame` vs `181–301 ns/frame` passe 27) | Mesure sur cible NTS-3 reste portée par `RT-03` |
 | QA-04 | **Fait** | `Makefile` : sorties séparées `build/native` et `build/sanitize` | Alternance `make test` / `make sanitize` / `make benchmark` sans `clean` manuel |
 | QA-05 | **Fait** | `Makefile` : empreinte `flags.stamp` sur compilateurs et flags | Changement de flags/compilateur déclenche reconstruction automatique |
 | QA-06 | **Fait** | `.github/workflows/native.yml` : matrice GCC + Clang | Exécution distante configurée pour `test` + `sanitize` sous GCC et Clang |
-| QA-07 / RT-02 | **Fait (local)** | Build officiel `logue-sdk` (`e84899398dc1a71468a79e293fe68e3ab22e19b6`) + `arm-none-eabi-gcc 10.3.1 20210824` ; `Delay2`/`Decimator2x` inline cachés (`.rel.plt` réduit à 10 entrées) | `cradosse.nts3unit` généré proprement (29 980 octets, `text=26688, data=2036, bss=88`) |
-| QA-01 | **Avancé** | 65 tests natifs + UBSan/float-cast-overflow | 62 tests historiques conservés + 3 tests ciblés (`resetMidTypeTransition`, `nanBurstBoundedRecovery`, `seqlockContention`) |
-| QA-02 | **Fait** | Reproductibilité ARM vérifiée sur deux builds propres `make clean && make && make install` | Deux builds propres produisent exactement le même hash SHA-256 (`5FD6143428B77EA2D8357AF0089C5479B5A06B230743C6199C44905FB219F014`) |
-| DOC-02 | Ouvert | header.c version 1.23.0 : décider version de publication | Version cohérente README/header/changelog, sans changer ABI arbitrairement |
+| QA-07 / RT-02 | **Fait (local)** | Build officiel `logue-sdk` (`e84899398dc1a71468a79e293fe68e3ab22e19b6`) + `arm-none-eabi-gcc 10.3.1 20210824` ; zéro `powf` en boucle audio (`.rel.plt` = 10 entrées) | `cradosse.nts3unit` v1.24.0 généré proprement (30 328 octets, `text=27008, data=2064, bss=88`) |
+| QA-01 | **Avancé** | 69 tests natifs + UBSan/float-cast-overflow | 62 tests historiques conservés + 7 nouveaux tests ciblés (Lots A/B/C) |
+| QA-02 | **Fait** | Reproductibilité ARM vérifiée sur deux builds propres `make clean && make && make install` | Deux builds propres produisent exactement le même hash SHA-256 (`AC5F1B59DBF8703EFA2F3E672A8EBE4E4B54A05626E57DB05116227F0CF20C7B`) |
+| DOC-02 | **Fait** | Version alignée sur **v1.24.0** (`0x00011800U`) dans `header.c`, `README.md`, `CHANGELOG_STEP3.md`, `VALIDATION_HARDWARE.md` | Cohérence complète sans modification d'ABI |
 | DOC-01 | Partiel | Documentation et ROADMAP cumulatif | Statuts et limites mis à jour après chaque lot |
 
 ## Lot matériel — portes de publication

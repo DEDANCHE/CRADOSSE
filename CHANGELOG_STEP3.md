@@ -1,5 +1,10 @@
 # CRADOSSE — Changelog
 
+## v1.24.0 (Passes 27–28)
+- **Lot A — Temps réel & SDK (`RT-01`, `RT-02`, `RT-04`, `QA-02`) :** Seqlock sans attente active (`SeqWriteGuard`) + `s_pendingReset` atomique + copie bornée `ControlSnapshot` dans `unit_render()`, élimination des sauts PLT sur `Decimator2x`/`Delay2`/`vintageRate`/`unit_reset` (`.rel.plt` réduit à 10 entrées), et build ARM officiel `logue-sdk` v2 bit-à-bit reproductible (`SHA-256 : AC5F1B59DBF8703EFA2F3E672A8EBE4E4B54A05626E57DB05116227F0CF20C7B`).
+- **Lot B — DSP (`DSP-07`–`DSP-12`) :** Suppression de la double pondération `wet*(1-wet)` en sortie tout en conservant le bypass bit-exact, réconciliation de `TYPE` sur `reset()`, redirection continue des changements rapides de `BITS`, rampe douce du dither Side entre -140 et -60 dBFS (mono strict préservé), isolation `excStateLive_`, et récupération O(1) sur rafales `NaN`/`Inf`.
+- **Lot C — CPU & QA (`OPT-03`, `OPT-04`, `OPT-06`, `OPT-07`, `QA-04`–`QA-06`) :** Remplacement de `powf` dans la boucle audio compresseur par `fastPowf` IEEE-754 (erreur max `0.000069`, 0 appel `powf` à 48 kHz), recalcul ciblé des transcendantes dans `recalc()`, saut des lisseurs sur étages inactifs et du trig wow hors `TAPE` (-17 % à -34 % ns/frame sur hôte), `Makefile` séparant `build/native` et `build/sanitize` avec empreintes de flags, matrice CI GCC/Clang, et **69/69 tests stricts + UBSan**.
+
 ## v1.23.0
 - **Soft-clip final C1 à gain unitaire et garde `NaN`/`±Inf` avant clip :** Suppression du gain parasite de +3.52 dB en bypass, test IEEE-754 bit-level sans appel PLT, élimination des pics `+1.0` sur entrée infinie et maintien du toucher actif sur récupération NaN.
 - **Crusher 100 % actif sur bits < 16 même à `RATE = 0` + dither TPDF + porte post-crusher :** Les presets 4/6/8/10/12-bit quantifient réellement même avec `RATE = 0`, le canal Side ne subit plus de boost parasite (+40 %), le mono reste bit-exact, et la porte quadratique placée après le crusher garantit un silence total sur les pauses.

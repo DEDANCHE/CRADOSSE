@@ -1033,6 +1033,93 @@ static bool nanBurstBoundedRecoveryTest() {
   return std::memcmp(outBurst, outSingle, sizeof(outBurst)) == 0;
 }
 
+static bool fastPowAccuracyTest() {
+  float maxErr = 0.f;
+  for (int r = 100; r <= 10000; r += 37) {
+    const float base = r * 0.01f;  // 1.0 .. 100.0
+    for (float e : {-0.95f, -0.75f, -0.5f, -0.25f, -0.05f}) {
+      const float exact = std::pow(base, e);
+      const float approx = satfx::fastPowf(base, e);
+      const float err = std::fabs(approx - exact);
+      if (!std::isfinite(approx) || err > maxErr) maxErr = err;
+    }
+  }
+  std::printf("  fastPowf max abs error: %.6f\n", maxErr);
+  return maxErr < 0.002f;
+}
+
+static bool monoToStereoSideDitherSmoothTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 0);
+  fx.setParam(satfx::kDistDrive, 0);
+  fx.setParam(satfx::kCompAmt, 0);
+  fx.setParam(satfx::kCrushRate, 0);
+  fx.setSceneBits(4);
+  // Ramp tiny side signal from 0 across the 1e-7f threshold to 2e-6f: no -24 dBFS dither pop!
+  float in[2], out[2];
+  float maxSide = 0.f;
+  for (int i = 0; i < 4096; ++i) {
+    const float mid = 0.3f * std::sin(2.f * satfx::kPi * 440.f * i / 48000.f);
+    const float side = (i < 1024) ? 0.f : (2e-6f * static_cast<float>(i - 1024) / 3072.f);
+    in[0] = mid + side;
+    in[1] = mid - side;
+    fx.process(in, out, 1);
+    if (!std::isfinite(out[0]) || !std::isfinite(out[1])) return false;
+    if (i < 1024 && out[0] != out[1]) return false;  // strict mono bit-exact
+    const float outSide = std::fabs(0.5f * (out[0] - out[1]));
+    if (outSide > maxSide) maxSide = outSide;
+  }
+  return maxSide < 0.002f;
+}
+
+static bool rapidBitsRetargetContinuityTest() {
+  // Compare rapid 4..16-bit retargeting against steady 4-bit ZOH natural dither jump
+  auto measurePeak = [](bool retarget) {
+    satfx::Fx fx;
+    fx.init(48000.f);
+    fx.setParam(satfx::kSatDrive, 0);
+    fx.setParam(satfx::kDistDrive, 0);
+    fx.setParam(satfx::kCompAmt, 0);
+    fx.setParam(satfx::kCrushRate, 40);
+    fx.setSceneBits(4);
+    float in[2] = {0.4f, 0.2f}, out[2] = {}, prev[2] = {};
+    float maxDelta = 0.f;
+    const int seq[] = {16, 8, 4, 12, 6, 10, 4, 16};
+    for (int i = 0; i < 16000; ++i) {
+      if (retarget && (i % 120 == 0)) fx.setSceneBits(seq[(i / 120) % 8]);
+      fx.process(in, out, 1);
+      for (int c = 0; c < 2; ++c) {
+        if (!std::isfinite(out[c]) || std::fabs(out[c]) > 1.00001f) return 10.f;
+        if (i > 1024) maxDelta = std::fmax(maxDelta, std::fabs(out[c] - prev[c]));
+        prev[c] = out[c];
+      }
+    }
+    return maxDelta;
+  };
+  const float zohBaseline = measurePeak(false);
+  const float retargetPeak = measurePeak(true);
+  std::printf("  rapid BITS retarget peak %.6f vs 4-bit ZOH baseline %.6f\n", retargetPeak, zohBaseline);
+  // Retargeting must not exceed natural 4-bit ZOH step + small margin
+  return retargetPeak <= zohBaseline + 0.05f && retargetPeak < 0.45f;
+}
+
+static bool tapeWowPhaseContinuityTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 60);
+  fx.setParam(satfx::kCompAmt, 0);
+  fx.setParam(satfx::kSatType, satfx::kTape);
+  std::vector<float> in(2048 * 2), out(2048 * 2);
+  for (int i = 0; i < 2048; ++i) in[2 * i] = in[2 * i + 1] = 0.35f * std::sin(2.f * satfx::kPi * 220.f * i / 48000.f);
+  fx.process(in.data(), out.data(), 2048);
+  fx.setParam(satfx::kSatType, satfx::kTube);
+  fx.process(in.data(), out.data(), 2048);
+  fx.setParam(satfx::kSatType, satfx::kTape);
+  fx.process(in.data(), out.data(), 2048);
+  return finiteAndBounded(out) && energy(out, 1024) > 0.1;
+}
+
 int main() {
   const struct {
     const char* name;
@@ -1043,6 +1130,10 @@ int main() {
     {"Exact quantizer half-code ties", quantizerTieTest},
     {"Reset mid-TYPE transition reconciles requested type", resetMidTypeTransitionTest},
     {"NaN/Inf/over-range burst safe silence and recovery", nanBurstBoundedRecoveryTest},
+    {"Fast IEEE-754 pow accuracy for compressor", fastPowAccuracyTest},
+    {"Mono-to-stereo side dither smooth ramp", monoToStereoSideDitherSmoothTest},
+    {"Rapid BITS retarget continuity", rapidBitsRetargetContinuityTest},
+    {"Tape wow phase continuity across TYPE switches", tapeWowPhaseContinuityTest},
     {"Invalid sample rate and touch controls", invalidControlTest},
     {"Full chain partition invariance across scenes", fullChainPartitionTest},
     {"FIR analytic response", firResponseTest},

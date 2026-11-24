@@ -100,6 +100,36 @@ static CRADOSSE_ALWAYS_INLINE float fastSin2Pi(float phase01) {
   return y * (0.775f + 0.225f * ay);
 }
 
+// Fast IEEE-754 log2/exp2/pow for compressor gain reduction (zero PLT powf in audio loop)
+static CRADOSSE_ALWAYS_INLINE float fastLog2f(float x) {
+  uint32_t bits = 0;
+  std::memcpy(&bits, &x, sizeof(bits));
+  const float e = static_cast<float>(static_cast<int32_t>((bits >> 23) & 0xFFU) - 127);
+  uint32_t mBits = (bits & 0x007FFFFFU) | 0x3F800000U;
+  float m = 1.f;
+  std::memcpy(&m, &mBits, sizeof(m));
+  // Centered artanh series: s=(m-1)/(m+1) in [0, 1/3], max error < 5e-5
+  const float s = (m - 1.f) / (m + 1.f);
+  const float s2 = s * s;
+  const float p = 2.88539008f * s * (1.f + s2 * (0.33333333f + s2 * 0.214f));
+  return e + p;
+}
+
+static CRADOSSE_ALWAYS_INLINE float fastExp2f(float y) {
+  y = clampf(y, -126.f, 127.f);
+  const int32_t k = static_cast<int32_t>(fastFloorf(y));
+  const float f = y - static_cast<float>(k);
+  const float p = 1.f + f * (0.6931472f + f * (0.2402265f + f * (0.0555041f + 0.0111222f * f)));
+  const uint32_t scaleBits = static_cast<uint32_t>(k + 127) << 23;
+  float scale = 1.f;
+  std::memcpy(&scale, &scaleBits, sizeof(scale));
+  return p * scale;
+}
+
+static CRADOSSE_ALWAYS_INLINE float fastPowf(float base, float exp) {
+  return fastExp2f(exp * fastLog2f(base));
+}
+
 static CRADOSSE_ALWAYS_INLINE float zapDenormal(float x) {
   return (x > -1e-20f && x < 1e-20f) ? 0.f : x;
 }
@@ -198,6 +228,12 @@ class CRADOSSE_HIDDEN Fx {
     type_ = typePrev_ = pendingType_ = kTube;
     pendingTypeValid_ = false;
     xf_ = 1.f;
+    cachedSatDrive_ = -1;
+    cachedDistTone_ = -1;
+    cachedCompAmt_ = -1;
+    cachedCrushScene_ = -1;
+    cachedCrushRate_ = -1;
+    cachedCrushTempo_ = -1.f;
     clearTouch();
 
     dirty_ = true;
@@ -367,30 +403,60 @@ class CRADOSSE_HIDDEN Fx {
         s1 += touchEdge * fast_tanh(s1 * 3.f);
       }
 
-      // lissage coefficients et gains
-      tapeA_ += filterSmoothA_ * (tapeAT_ - tapeA_);
-      distA_ += filterSmoothA_ * (distAT_ - distA_);
-      satG_ += filterSmoothA_ * (satGT_ - satG_);
-      satDriveN_ += filterSmoothA_ * (satDriveNT_ - satDriveN_);
-      distG_ += filterSmoothA_ * (distGT_ - distG_);
-      distWet_ += filterSmoothA_ * (distWetT_ - distWet_);
-      compMix_ += filterSmoothA_ * (compMixT_ - compMix_);
-      compMakeup_ += filterSmoothA_ * (compMakeupT_ - compMakeup_);
-      compAmtN_ += filterSmoothA_ * (compAmtT_ - compAmtN_);
-      th_ += filterSmoothA_ * (thT_ - th_);
-      invRatio_ += filterSmoothA_ * (invRatioT_ - invRatio_);
-      invStepSmooth_ += filterSmoothA_ * (invStep_ - invStepSmooth_);
-      vintageMix_ += filterSmoothA_ * (vintageMixT_ - vintageMix_);
-      vintageA_ += filterSmoothA_ * (vintageAT_ - vintageA_);
-      crushMix_ += filterSmoothA_ * (crushMixT_ - crushMix_);
-      bitsBlend_ += stageFadeA_ * ((bitsOn_ ? 1.f : 0.f) - bitsBlend_);
-      
+      // lissage coefficients et gains (uniquement sur étages actifs ou en fondu : OPT-04)
+      if (satOn_ || satFade_ > 0.001f) {
+        tapeA_ += filterSmoothA_ * (tapeAT_ - tapeA_);
+        satG_ += filterSmoothA_ * (satGT_ - satG_);
+        satDriveN_ += filterSmoothA_ * (satDriveNT_ - satDriveN_);
+      } else {
+        tapeA_ = tapeAT_;
+        satG_ = satGT_;
+        satDriveN_ = satDriveNT_;
+      }
+      if (distOn_ || distFade_ > 0.001f) {
+        distA_ += filterSmoothA_ * (distAT_ - distA_);
+        distG_ += filterSmoothA_ * (distGT_ - distG_);
+        distWet_ += filterSmoothA_ * (distWetT_ - distWet_);
+      } else {
+        distA_ = distAT_;
+        distG_ = distGT_;
+        distWet_ = distWetT_;
+      }
+      if (compOn_ || compFade_ > 0.001f) {
+        compMix_ += filterSmoothA_ * (compMixT_ - compMix_);
+        compMakeup_ += filterSmoothA_ * (compMakeupT_ - compMakeup_);
+        compAmtN_ += filterSmoothA_ * (compAmtT_ - compAmtN_);
+        th_ += filterSmoothA_ * (thT_ - th_);
+        invRatio_ += filterSmoothA_ * (invRatioT_ - invRatio_);
+      } else {
+        compMix_ = compMixT_;
+        compMakeup_ = compMakeupT_;
+        compAmtN_ = compAmtT_;
+        th_ = thT_;
+        invRatio_ = invRatioT_;
+      }
+      if (crushOn_ || crushFade_ > 0.001f) {
+        invStepSmooth_ += filterSmoothA_ * (invStep_ - invStepSmooth_);
+        vintageMix_ += filterSmoothA_ * (vintageMixT_ - vintageMix_);
+        vintageA_ += filterSmoothA_ * (vintageAT_ - vintageA_);
+        crushMix_ += filterSmoothA_ * (crushMixT_ - crushMix_);
+        bitsBlend_ += stageFadeA_ * ((bitsOn_ ? 1.f : 0.f) - bitsBlend_);
+      } else {
+        invStepSmooth_ = invStep_;
+        vintageMix_ = vintageMixT_;
+        vintageA_ = vintageAT_;
+        crushMix_ = crushMixT_;
+        bitsBlend_ = bitsOn_ ? 1.f : 0.f;
+      }
 
       if (satFade_ > 0.001f && (tick & 7U) == 0U && satG_ != normDrive_) {
         updateSatNorms();
       }
+      // OPT-06 : phase wow continue, calcul trig uniquement quand TAPE est actif
       if ((tick & 15U) == 0U) {
-        wow_ = 1.f + 0.008f * fastSin2Pi(wowPhase_);
+        if (satFade_ > 0.001f && (type_ == kTape || typePrev_ == kTape)) {
+          wow_ = 1.f + 0.008f * fastSin2Pi(wowPhase_);
+        }
         wowPhase_ += wowInc16_;
         if (wowPhase_ >= 1.f) wowPhase_ -= 1.f;
       }
@@ -485,7 +551,7 @@ class CRADOSSE_HIDDEN Fx {
 
         if (updateDetector) {
           if (env_ > th_ && invRatio_ != 1.f) {
-            cachedTargetGain_ = std::pow(env_ / th_, invRatio_ - 1.f);
+            cachedTargetGain_ = clampf(fastPowf(env_ / th_, invRatio_ - 1.f), 0.f, 1.f);
           } else {
             cachedTargetGain_ = 1.f;
           }
@@ -525,16 +591,26 @@ class CRADOSSE_HIDDEN Fx {
         }
         if (capture) {
           if (quantPending_) {
+            if (quantBlend_ < 1.f) {
+              // DSP-09 : redirection continue depuis le mélange courant sans repartir en arrière
+              sourceBits_ = (quantBlend_ >= 0.5f) ? prevActiveBits_ : sourceBits_;
+            }
             quantBlend_ = 0.f;
             quantPending_ = false;
           }
           const float samples[2] = {sampleMid, sampleSide};
           for (int c = 0; c < 2; ++c) {
-            const bool audible = c == 0 || std::fabs(samples[c]) > 1e-7f;
-            const float noise = audible && (bitsOn_ || (quantBlend_ < 1.f && sourceBits_ < 16)) ? nextDither() : 0.f;
+            const float absS = std::fabs(samples[c]);
+            const bool audible = (c == 0) || (absS > 1e-7f);
+            // DSP-11 : mono strict bit-exact (<=1e-7), transition douce du dither Side vers -60 dBFS
+            const float ditherScale = (c == 0) ? 1.f : clampf((absS - 1e-7f) * 1000.f, 0.f, 1.f);
+            const float noise = (audible && (bitsOn_ || (quantBlend_ < 1.f && sourceBits_ < 16)))
+                                    ? (nextDither() * ditherScale)
+                                    : 0.f;
             held_[c] = audible ? quantize(samples[c], activeBits_, noise, c == 0) : samples[c];
-            if (quantBlend_ < 1.f)
+            if (quantBlend_ < 1.f) {
               oldHeld_[c] = audible ? quantize(samples[c], sourceBits_, noise, c == 0) : samples[c];
+            }
           }
         }
         float cMid = held_[0], cSide = held_[1];
@@ -659,11 +735,18 @@ class CRADOSSE_HIDDEN Fx {
       const float delay1 = finalDryA_[1].process(sClean1);
       const float delay4L = finalDryB_[0].process(delay0);
       const float delay4R = finalDryB_[1].process(delay1);
-      const float align = satFade_ > 0.001f ? satFade_ : 0.f;
-      const float wet = clampf((satFade_ + distFade_ + compFade_ + crushFade_ + touchEnv_), 0.f, 1.f);
-      const float dryAlign = (1.f - wet) * align;
-      out[2 * i] = clampf(sClean0 + wet * (softClip(s0) - sClean0 + dryAlign * (delay4L - sClean0)), -1.f, 1.f);
-      out[2 * i + 1] = clampf(sClean1 + wet * (softClip(s1) - sClean1 + dryAlign * (delay4R - sClean1)), -1.f, 1.f);
+      // DSP-07 : alignement linéaire de la référence dry sans double pondération wet*(1-wet)
+      const float wet = clampf(satFade_ + distFade_ + compFade_ + crushFade_ + touchEnv_, 0.f, 1.f);
+      if (wet <= 0.f) {
+        out[2 * i] = sClean0;
+        out[2 * i + 1] = sClean1;
+      } else {
+        const float align = satFade_ > 0.001f ? satFade_ : 0.f;
+        const float dryRef0 = sClean0 + align * (delay4L - sClean0);
+        const float dryRef1 = sClean1 + align * (delay4R - sClean1);
+        out[2 * i] = clampf(dryRef0 + wet * (softClip(s0) - dryRef0), -1.f, 1.f);
+        out[2 * i + 1] = clampf(dryRef1 + wet * (softClip(s1) - dryRef1), -1.f, 1.f);
+      }
 
       // Purge périodique des dénormaux (tous les 64 échantillons, invariant taille bloc)
       if ((tick & 63U) == 63U) {
@@ -872,48 +955,65 @@ class CRADOSSE_HIDDEN Fx {
       pendingType_ = requestedType;
     }
 
-    const float fcTape = 20000.f - 12000.f * sd;
-    tapeAT_ = clampf(1.f - std::exp(-2.f * kPi * fcTape / fs_), 0.f, 1.f);
+    // OPT-03 : recalcul ciblé des transcendantes uniquement quand le paramètre source change
+    if (p_[kSatDrive] != cachedSatDrive_) {
+      cachedSatDrive_ = p_[kSatDrive];
+      const float fcTape = 20000.f - 12000.f * sd;
+      tapeAT_ = clampf(1.f - std::exp(-2.f * kPi * fcTape / fs_), 0.f, 1.f);
+    }
 
     const float dd = p_[kDistDrive] * 0.01f;
     distOn_ = dd > 0.001f;
     distGT_ = 1.f + 39.f * dd * dd;
     distWetT_ = clampf(dd * (2.f - dd), 0.f, 1.f);  // courbe progressive jusqu'à 100% wet
-    const float fcDist = 500.f * std::pow(32.f, p_[kDistTone] * 0.01f);
-    distAT_ = clampf(1.f - std::exp(-2.f * kPi * fcDist / fs_), 0.f, 1.f);
+    if (p_[kDistTone] != cachedDistTone_) {
+      cachedDistTone_ = p_[kDistTone];
+      const float fcDist = 500.f * std::pow(32.f, p_[kDistTone] * 0.01f);
+      distAT_ = clampf(1.f - std::exp(-2.f * kPi * fcDist / fs_), 0.f, 1.f);
+    }
 
     const float amt = p_[kCompAmt] * 0.01f;
     compAmtT_ = amt;
     compMixT_ = p_[kCompMix] * 0.01f;
     compOn_ = (amt > 0.001f) && (compMixT_ > 0.001f);
-    // Comp Amount curve : ratio 4:1 -> 20:1, seuil -8 -> -40 dB
-    const float ratio = 4.f + 16.f * amt;
-    invRatioT_ = 1.f / ratio;
-    const float thDb = -8.f - 32.f * amt;
-    thT_ = std::pow(10.f, thDb * 0.05f);
-    const float mkDb = clampf(-thDb * (1.f - invRatioT_) * 0.45f, 0.f, 15.f);
-    compMakeupT_ = std::pow(10.f, mkDb * 0.05f);
+    if (p_[kCompAmt] != cachedCompAmt_) {
+      cachedCompAmt_ = p_[kCompAmt];
+      // Comp Amount curve : ratio 4:1 -> 20:1, seuil -8 -> -40 dB
+      const float ratio = 4.f + 16.f * amt;
+      invRatioT_ = 1.f / ratio;
+      const float thDb = -8.f - 32.f * amt;
+      thT_ = std::pow(10.f, thDb * 0.05f);
+      const float mkDb = clampf(-thDb * (1.f - invRatioT_) * 0.45f, 0.f, 15.f);
+      compMakeupT_ = std::pow(10.f, mkDb * 0.05f);
+    }
 
     // crusher : free rate ou tempo-synced sur harmoniques musicales audibles
     const float r = p_[kCrushRate] * 0.01f;
-    const VintageProfile profile = vintageProfile(p_[kScene]);
-    vintageMixT_ = profile.hz > 0.f ? 1.f : 0.f;
-    if (profile.hz > 0.f) {
-      invStep_ = vintageRate(profile, r, fs_) / fs_;
-    } else if (tempo_ > 0.f && r >= 0.01f) {
-      static const float kMults[8] = {12288.f, 8192.f, 6144.f, 4096.f, 2048.f, 1024.f, 512.f, 256.f};
-      const int32_t idx = clampi(static_cast<int32_t>(r * 7.99f), 0, 7);
-      const float mult = kMults[idx];
-      const float holdSamples = (fs_ * 60.f) / (tempo_ * mult);
-      invStep_ = holdSamples >= 1.002f ? (1.f / holdSamples) : (1.f / 1.002f);
-    } else {
-      invStep_ = 1.f / (1.f + 47.f * r * r);
+    if (p_[kScene] != cachedCrushScene_ || p_[kCrushRate] != cachedCrushRate_ || tempo_ != cachedCrushTempo_) {
+      cachedCrushScene_ = p_[kScene];
+      cachedCrushRate_ = p_[kCrushRate];
+      cachedCrushTempo_ = tempo_;
+      const VintageProfile profile = vintageProfile(p_[kScene]);
+      vintageMixT_ = profile.hz > 0.f ? 1.f : 0.f;
+      if (profile.hz > 0.f) {
+        invStep_ = vintageRate(profile, r, fs_) / fs_;
+      } else if (tempo_ > 0.f && r >= 0.01f) {
+        static const float kMults[8] = {12288.f, 8192.f, 6144.f, 4096.f, 2048.f, 1024.f, 512.f, 256.f};
+        const int32_t idx = clampi(static_cast<int32_t>(r * 7.99f), 0, 7);
+        const float mult = kMults[idx];
+        const float holdSamples = (fs_ * 60.f) / (tempo_ * mult);
+        invStep_ = holdSamples >= 1.002f ? (1.f / holdSamples) : (1.f / 1.002f);
+      } else {
+        invStep_ = 1.f / (1.f + 47.f * r * r);
+      }
+      vintageAT_ = profile.hz > 0.f ? 1.f - std::exp(-2.f * kPi * profile.bandwidth * invStep_) : 1.f;
     }
-    vintageAT_ = profile.hz > 0.f ? 1.f - std::exp(-2.f*kPi*profile.bandwidth*invStep_) : 1.f;
     const int32_t bits = clampi(sceneBits_, 2, 16);
     if (bits != activeBits_) {
+      prevActiveBits_ = activeBits_;
       if (!quantPending_) sourceBits_ = activeBits_;
-      quantPending_ = true; activeBits_ = bits;
+      quantPending_ = true;
+      activeBits_ = bits;
     }
     bitsOn_ = bits < 16;
     crushOn_ = (invStep_ < 0.999f) || bitsOn_;
@@ -983,6 +1083,10 @@ class CRADOSSE_HIDDEN Fx {
   float quantBlend_ = 1.f;
   int32_t sourceBits_ = 16;
   int32_t activeBits_ = 16;
+  int32_t prevActiveBits_ = 16;
+  int32_t cachedSatDrive_ = -1, cachedDistTone_ = -1, cachedCompAmt_ = -1;
+  int32_t cachedCrushScene_ = -1, cachedCrushRate_ = -1;
+  float cachedCrushTempo_ = -1.f;
   bool satStateLive_ = false, excStateLive_ = false, distStateLive_ = false, compStateLive_ = false;
   bool cleanSinceReset_ = false;
   Delay2 excDry_[2], satDry_[2];
