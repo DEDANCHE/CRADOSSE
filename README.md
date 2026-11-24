@@ -1,4 +1,4 @@
-# CRADOSSE v1.22.0 — NTS-3 genericfx
+# CRADOSSE v1.23.0 — NTS-3 genericfx
 
 Custom `genericfx` effect unit for the Korg Nu:Tekt NTS-3 kaoss pad kit,
 built with logue SDK v2. The installable file is `cradosse.nts3unit`.
@@ -6,7 +6,7 @@ It is a user effect unit, not device firmware or a firmware update.
 
 ## Version
 
-**v1.22.0** (`0x00011600U`)
+**v1.23.0** (`0x00011700U`)
 
 Developer ID: `DD72` (`0x44443732U`, four ASCII characters).
 
@@ -56,10 +56,10 @@ Values are: **DRIVE / TYPE / DIST / TONE / COMP / MIX / RATE / Bits**.
 ### Banque 3 : Samplers de Légende
 | # | Name | Values | Description |
 |---|------|--------|-------------|
-| 8 | MPC60 | 36 / Trans / 12 / 60 / 26 / 36 / 32 / 12 | Akai MPC60 (1988): 12-bit ZOH downsampling (~16 kHz), crisp transistor DAC punch, classic boom-bap boom. |
-| 9 | S950 | 46 / Tape / 18 / 50 / 32 / 42 / 44 / 12 | Akai S950 (1988): 12-bit tape-warmth analog input stage, ~12 kHz sample rate, round analog 6-pole filtering. |
-| 10 | SP1200 | 54 / Trans / 24 / 38 / 34 / 46 / 58 / 12 | E-mu SP-1200 (1985): 12-bit gritty transistor DAC, dark SSM-style filtering (38%), crunchy 7.5 kHz ring. |
-| 11 | MIRAGE | 48 / Trans / 20 / 42 / 28 / 42 / 52 / 8 | Ensoniq Mirage (1984): 8-bit vintage sampler grain with Curtis analog filter character. |
+| 8 | MPC60 | 36 / Trans / 12 / 60 / 26 / 36 / 32 / 12 | Akai MPC60 (1988): 12-bit ZOH downsampling (~8.3 kHz free / 12.3 kHz @ 120 BPM), crisp transistor DAC punch, classic boom-bap boom. |
+| 9 | S950 | 46 / Tape / 18 / 50 / 32 / 42 / 44 / 12 | Akai S950 (1988): 12-bit tape-warmth analog input stage (~4.8 kHz free / 8.2 kHz @ 120 BPM), round analog filtering. |
+| 10 | SP1200 | 54 / Trans / 24 / 38 / 34 / 46 / 58 / 12 | E-mu SP-1200 (1985): 12-bit gritty transistor DAC, dark filtering (38%), crunchy vintage ring (~2.9 kHz free / 4.1 kHz @ 120 BPM). |
+| 11 | MIRAGE | 48 / Trans / 20 / 42 / 28 / 42 / 52 / 8 | Ensoniq Mirage (1984): 8-bit vintage sampler grain with Curtis-style analog filter character. |
 
 ### Banque 4 : Lo-Fi Digital & Chiptune
 | # | Name | Values | Description |
@@ -79,7 +79,7 @@ Values are: **DRIVE / TYPE / DIST / TONE / COMP / MIX / RATE / Bits**.
 
 ## DSP chain
 
-Input → 2D XY morph with ~5 ms anti-pop slew (Pad X: HF sparkle, Pad Y: drive) → saturation with pre/de-emphasis (Tube / Tape+wow / Transistor) → ADAA distortion (contractive stable feedback + tone + 80 Hz clarity HP) → parallel compression (ratio 4:1→20:1, 150 Hz SC HPF, sub-sampled powf) → adaptive noise gate (keyed on clean input) → mid/side vintage sampler crusher (Zero-Order Hold, LSB-proportional ladder glitch, mono-safe) → dynamic stereo width → AGC (sub-sampled ratio) → harmonic exciter (3.2 kHz high-pass sidechain) → transparent 5 Hz DC block → soft clip.
+Input → 2D XY morph with ~5 ms anti-pop slew (Pad X: broadband harmonic edge, Pad Y: input boost) → saturation with pre/de-emphasis (Tube / Tape+wow / Transistor) → ADAA1 distortion (contractive stable feedback + tone + 80 Hz clarity HP + smooth wet curve up to 100%) → parallel compression (ratio 4:1→20:1, 150 Hz SC HPF, sub-sampled RMS/powf, smoothed makeup) → mid/side vintage sampler crusher (Zero-Order Hold, 100% DAC bit-depth active even at RATE=0, TPDF dither, mono-exact) → adaptive noise gate (keyed on clean input, post-crusher for silent pauses, bypassed when idle) → progressive dynamic stereo width → smooth AGC (gate-locked, click-free bypass) → harmonic exciter (3.2 kHz high-pass sidechain, TYPE-crossfaded) → transparent 5 Hz DC block → NaN/Inf guard → unity-gain C1 soft clip.
 
 ## Comp Amount curve
 

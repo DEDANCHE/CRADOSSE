@@ -5,7 +5,7 @@
  *  Chaîne DSP :
  *    Entrée -> XY morph 2D -> SATURATION (tube / tape / transistor)
  *           -> pré/de-emphasis -> DISTORSION (ADAA + tone + feedback)
- *           -> COMPRESSION PARALLÈLE -> porte adaptative -> CRUSHER (mid/side)
+ *           -> COMPRESSION PARALLÈLE -> CRUSHER (mid/side) -> porte adaptative
  *           -> largeur stéréo dynamique -> AGC -> exciter -> DC block 5Hz -> soft clip
  *
  *  Règles du SDK NTS-3 (genericfx_unit_header_t) :
@@ -27,7 +27,7 @@ const __unit_header genericfx_unit_header_t unit_header = {
         .api = UNIT_API_VERSION,
         .dev_id = 0x44443732U,   // "DD72"
         .unit_id = 0x00000001U,
-        .version = 0x00011600U,  // v1.22.0
+        .version = 0x00011700U,  // v1.23.0
         .name = "CRADOSSE",
         .num_params = 8,
         .params = {

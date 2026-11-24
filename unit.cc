@@ -3,21 +3,41 @@
  *  SPDX-License-Identifier: GPL-3.0-or-later
  *
  *  Squelette : colle SDK <-> fx.h. Toute la DSP est dans fx.h.
- *  Caching des paramètres + tempo + scènes par double-tap qualifié.
+ *  Mise à jour groupée des presets + tempo + scènes par double-tap qualifié
+ *  (anti-swipe, anti-tap orphelin, géométrie tactile runtime).
  */
 
 #include "unit_genericfx.h"
 #include "fx.h"
 
-static satfx::Fx s_fx;
-static int32_t s_cached[satfx::kNumParams];
-static uint32_t s_touchBeganTick = 0;
-static uint32_t s_lastTouchEndTick = 0;
-static uint32_t s_tick = 0;
-static int s_scene = 0;
-static bool s_edited = false;
+namespace {
 
-static void applyScene(int scene) {
+constexpr uint32_t kQuickTapMaxSamples = 6000U;   // < 125 ms à 48 kHz
+constexpr uint32_t kDoubleTapWindow = 14400U;     // < 300 ms à 48 kHz
+constexpr uint32_t kTapMaxDrift = 100U;           // excursion max pendant un tap (~10% du pad)
+constexpr uint32_t kDoubleTapMaxDist = 180U;      // distance max entre les 2 taps (~17.5% du pad)
+
+satfx::Fx s_fx;
+float s_invMaxX = 1.f / 1023.f;
+float s_invMaxY = 1.f / 1023.f;
+uint32_t s_touchBeganTick = 0;
+uint32_t s_touchBeganX = 0;
+uint32_t s_touchBeganY = 0;
+bool s_touchDown = false;
+bool s_touchMovedTooFar = false;
+uint32_t s_lastTouchEndTick = 0;
+uint32_t s_lastTapX = 0;
+uint32_t s_lastTapY = 0;
+bool s_hasPrevTap = false;
+uint32_t s_tick = 0;
+int s_scene = 0;
+bool s_edited = false;
+
+uint32_t absDiffU32(uint32_t a, uint32_t b) {
+  return a >= b ? (a - b) : (b - a);
+}
+
+void applyScene(int scene) {
   // 20 presets, 5 banques de 4. Colonnes : DRIVE TYPE DIST TONE COMP MIX RATE
   static const int32_t kScenes[20][7] = {
     // Banque 1 : Studio & Warmth
@@ -48,14 +68,12 @@ static void applyScene(int scene) {
   };
   static const int32_t kBits[20] = {16, 16, 14, 16, 12, 16, 12, 12, 12, 12, 12, 8, 10, 8, 8, 4, 12, 16, 10, 6};
   if (scene < 0 || scene > 19) scene = 0;
-  for (int i = 0; i < 7; ++i)
-    s_fx.setParam(static_cast<uint8_t>(i + 1), kScenes[scene][i]);
-  s_fx.setParam(satfx::kScene, scene);
-  s_fx.setSceneBits(kBits[scene]);
-  for (int i = 0; i < satfx::kNumParams; ++i)
-    s_cached[i] = s_fx.getParam(static_cast<uint8_t>(i));
+  s_scene = scene;
+  s_fx.applyPreset(scene, kScenes[scene], kBits[scene]);
   s_edited = false;
 }
+
+}  // namespace
 
 __unit_callback int8_t unit_init(const unit_runtime_desc_t *desc) {
   if (!desc) return k_unit_err_undef;
@@ -64,42 +82,64 @@ __unit_callback int8_t unit_init(const unit_runtime_desc_t *desc) {
   if (desc->samplerate != 48000) return k_unit_err_samplerate;
   if (desc->input_channels != 2 || desc->output_channels != 2) return k_unit_err_geometry;
 
+  uint32_t touchW = 1024U;
+  uint32_t touchH = 1024U;
+  if (desc->hooks.runtime_context) {
+    const auto *ctx = reinterpret_cast<const unit_runtime_genericfx_context_t *>(desc->hooks.runtime_context);
+    if (ctx->touch_area_width > 1U) touchW = ctx->touch_area_width;
+    if (ctx->touch_area_height > 1U) touchH = ctx->touch_area_height;
+  }
+  s_invMaxX = 1.f / static_cast<float>(touchW - 1U);
+  s_invMaxY = 1.f / static_cast<float>(touchH - 1U);
+
   s_fx.init(48000.f);
   applyScene(0);
-  s_scene = 0;
   s_tick = 0;
   s_touchBeganTick = 0;
+  s_touchBeganX = 0;
+  s_touchBeganY = 0;
+  s_touchDown = false;
+  s_touchMovedTooFar = false;
   s_lastTouchEndTick = 0;
+  s_lastTapX = 0;
+  s_lastTapY = 0;
+  s_hasPrevTap = false;
   s_edited = false;
   return k_unit_err_none;
 }
 
 __unit_callback void unit_teardown() {}
 
-__unit_callback void unit_reset() { s_fx.reset(); }
+__unit_callback void unit_reset() {
+  s_fx.clearTouch();
+  s_fx.reset();
+  s_touchBeganTick = 0;
+  s_touchDown = false;
+  s_touchMovedTooFar = false;
+  s_lastTouchEndTick = 0;
+  s_hasPrevTap = false;
+}
 
 __unit_callback void unit_resume() {}
 
 __unit_callback void unit_suspend() {}
 
 __unit_callback void unit_render(const float *in, float *out, uint32_t frames) {
-  s_tick += frames;   // rough time base (~48 kHz)
+  s_tick += frames;   // base de temps 48 kHz
   s_fx.process(in, out, frames);
 }
 
 __unit_callback void unit_set_param_value(uint8_t id, int32_t value) {
   if (id >= satfx::kNumParams) return;
   if (id == satfx::kScene) {
-    if (value < 0) value = 0;
-    if (value > 19) value = 19;
-    s_scene = value;
-    applyScene(s_scene);
+    applyScene(satfx::clampi(value, 0, 19));
     return;
   }
-  if (s_cached[id] == value) return;
-  s_cached[id] = value;
+  const int32_t before = s_fx.getParam(id);
   s_fx.setParam(id, value);
-  s_edited = true;
+  if (s_fx.getParam(id) != before) {
+    s_edited = true;
+  }
 }
 
 __unit_callback int32_t unit_get_param_value(uint8_t id) {
@@ -108,23 +148,19 @@ __unit_callback int32_t unit_get_param_value(uint8_t id) {
 
 __unit_callback const char *unit_get_param_str_value(uint8_t id, int32_t value) {
   static const char *const kTypes[] = {"TUBE", "TAPE", "TRANS"};
-  static const char *const kScenes[] = {
+  static const char *const kScenes[20] = {
     "CLEAN", "VOCAL", "TAPE", "DRUM", "CASSET", "SUB808",
     "ACID", "RODENT", "MPC60", "S950", "SP1200", "MIRAGE",
     "RADIO", "GAME8", "LOFI8", "CRUSH4", "FUZZ", "PUNCH", "HEAVY", "DEST"
   };
-  static char s_sceneBuf[16];
+  static const char *const kScenesEdited[20] = {
+    "CLEAN*", "VOCAL*", "TAPE*", "DRUM*", "CASSET*", "SUB808*",
+    "ACID*", "RODENT*", "MPC60*", "S950*", "SP1200*", "MIRAGE*",
+    "RADIO*", "GAME8*", "LOFI8*", "CRUSH4*", "FUZZ*", "PUNCH*", "HEAVY*", "DEST*"
+  };
   if (id == satfx::kSatType && value >= 0 && value <= 2) return kTypes[value];
   if (id == satfx::kScene && value >= 0 && value <= 19) {
-    if (s_edited && value == s_scene) {
-      char *p = s_sceneBuf;
-      const char *src = kScenes[value];
-      while (*src && (p - s_sceneBuf < 14)) *p++ = *src++;
-      *p++ = '*';
-      *p = '\0';
-      return s_sceneBuf;
-    }
-    return kScenes[value];
+    return (s_edited && value == s_scene) ? kScenesEdited[value] : kScenes[value];
   }
   return nullptr;
 }
@@ -132,7 +168,7 @@ __unit_callback const char *unit_get_param_str_value(uint8_t id, int32_t value) 
 __unit_callback void unit_set_tempo(uint32_t tempo) {
   float bpm;
   if ((tempo >> 16) > 0) {
-    bpm = static_cast<float>(tempo >> 16) + static_cast<float>(tempo & 0xFFFF) * (1.f / 65536.f);
+    bpm = static_cast<float>(tempo >> 16) + static_cast<float>(tempo & 0xFFFFU) * (1.f / 65536.f);
   } else {
     bpm = static_cast<float>(tempo);
   }
@@ -142,29 +178,49 @@ __unit_callback void unit_set_tempo(uint32_t tempo) {
 __unit_callback void unit_tempo_4ppqn_tick(uint32_t counter) { (void)counter; }
 
 __unit_callback void unit_touch_event(uint8_t id, uint8_t phase, uint32_t x, uint32_t y) {
-  (void)id;
-  const float xn = x * (1.f / 1024.f);
-  const float yn = y * (1.f / 1024.f);
-  if (phase == 2) {  // ended
-    const uint32_t touchDuration = s_tick - s_touchBeganTick;
-    const bool isQuickTap = touchDuration < 6000;  // < 125 ms (vrai tapotement bref)
-    // double-tap window ~300 ms (300 ms * 48 kHz ≈ 14400 samples)
-    const uint32_t window = 14400;
-    if (isQuickTap && s_lastTouchEndTick != 0 && (s_tick - s_lastTouchEndTick) < window) {
-      s_scene = (s_scene + 1) % 20;
-      applyScene(s_scene);
-      s_lastTouchEndTick = 0;  // Empêche le déclenchement en cascade sur 3e tap
+  if (id != 0) return;
+  const float xn = satfx::clampf(static_cast<float>(x) * s_invMaxX, 0.f, 1.f);
+  const float yn = satfx::clampf(static_cast<float>(y) * s_invMaxY, 0.f, 1.f);
+  if (phase == k_unit_touch_phase_began) {
+    s_touchBeganTick = s_tick;
+    s_touchBeganX = x;
+    s_touchBeganY = y;
+    s_touchDown = true;
+    s_touchMovedTooFar = false;
+    s_fx.setTouchActive(true, xn, yn);
+  } else if (phase == k_unit_touch_phase_ended) {
+    const bool validTap = s_touchDown &&
+                          !s_touchMovedTooFar &&
+                          ((s_tick - s_touchBeganTick) < kQuickTapMaxSamples) &&
+                          (absDiffU32(x, s_touchBeganX) <= kTapMaxDrift) &&
+                          (absDiffU32(y, s_touchBeganY) <= kTapMaxDrift);
+    s_touchDown = false;
+    const bool isNearPrev = s_hasPrevTap &&
+                            absDiffU32(x, s_lastTapX) <= kDoubleTapMaxDist &&
+                            absDiffU32(y, s_lastTapY) <= kDoubleTapMaxDist;
+    if (validTap && isNearPrev && (s_tick - s_lastTouchEndTick) < kDoubleTapWindow) {
+      applyScene((s_scene + 1) % 20);
+      s_hasPrevTap = false;  // Empêche le déclenchement en cascade sur 3e tap
+    } else if (validTap) {
+      s_lastTouchEndTick = s_tick;
+      s_lastTapX = x;
+      s_lastTapY = y;
+      s_hasPrevTap = true;
     } else {
-      s_lastTouchEndTick = isQuickTap ? s_tick : 0;
+      s_hasPrevTap = false;
     }
     s_fx.setTouchActive(false, xn, yn);
-  } else if (phase == 0) {  // began
-    s_touchBeganTick = s_tick;
-    s_fx.setTouchActive(true, xn, yn);
-  } else if (phase == 4) {  // cancelled
-    s_lastTouchEndTick = 0;
+  } else if (phase == k_unit_touch_phase_cancelled) {
+    s_touchDown = false;
+    s_touchMovedTooFar = false;
+    s_hasPrevTap = false;
     s_fx.setTouchActive(false, xn, yn);
   } else {  // moved / stationary
+    if (s_touchDown &&
+        (absDiffU32(x, s_touchBeganX) > kTapMaxDrift ||
+         absDiffU32(y, s_touchBeganY) > kTapMaxDrift)) {
+      s_touchMovedTooFar = true;
+    }
     s_fx.setTouchActive(true, xn, yn);
   }
 }

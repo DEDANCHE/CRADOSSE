@@ -13,4 +13,4 @@ UASMXSRC =
 UINCDIR = .
 ULIBDIR =
 ULIBS = -lm
-UDEFS =
+UDEFS = -fno-math-errno

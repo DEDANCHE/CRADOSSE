@@ -1,5 +1,13 @@
 # CRADOSSE — Changelog
 
+## v1.23.0
+- **Soft-clip final C1 à gain unitaire et garde `NaN`/`±Inf` avant clip :** Suppression du gain parasite de +3.52 dB en bypass, test IEEE-754 bit-level sans appel PLT, élimination des pics `+1.0` sur entrée infinie et maintien du toucher actif sur récupération NaN.
+- **Crusher 100 % actif sur bits < 16 même à `RATE = 0` + dither TPDF + porte post-crusher :** Les presets 4/6/8/10/12-bit quantifient réellement même avec `RATE = 0`, le canal Side ne subit plus de boost parasite (+40 %), le mono reste bit-exact, et la porte quadratique placée après le crusher garantit un silence total sur les pauses.
+- **Invariance stricte à la taille de bloc et LFO tape wow rapide :** Horloge d'échantillon persistante (`sampleTick_`), LFO polynomial sans `libm sinf`, normalisation dédiée `transNorm_` pour le mode Transistor à bas drive et synchronisation dynamique de `tubeOff_`.
+- **Distorsion ADAA1 et mix parallèle recalibrés :** Chemins rapides `u, u1 >= 1` / `<= -1` (précision float32 et gain CPU) et courbe wet lissée jusqu'à 100 % pour révéler pleinement `RADIO`, `RODENT` et `VOCAL`.
+- **Compresseur, AGC, largeur et exciter sans clics + optimisation Cortex-M7 :** Suppression du double lissage attaque/relâchement, coefficients dérivés de `fs_`, `vsqrt.f32` matériel (`-fno-math-errno`), visibilité ELF cachée sur `Fx` + `always_inline` (suppression des sauts PLT dans la boucle 48 kHz), AGC retournant à l'unité sur silence, crossfade exciter sur changement de `TYPE`, et purge périodique des dénormaux.
+- **Stabilité SDK et suite de 31 tests :** Chargement atomique des presets (`applyPreset`), conservation du tempo sur `reset()`, double-tap anti-swipe et anti-tap orphelin avec géométrie tactile runtime, table `NAME*` constante en `.rodata`, et validation ABI (376 octets) de `header.c`.
+
 ## v1.22.0
 - **Refonte et organisation des Presets (20 presets en 5 banques) :**
   - **Banque 1 : Studio & Warmth** (`CLEAN`, `VOCAL`, `TAPE`, `DRUM`)
