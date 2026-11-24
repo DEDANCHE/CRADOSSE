@@ -1,0 +1,21 @@
+name: Native DSP tests
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            cc: gcc
+            cxx: g++
+          - name: clang
+            cc: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run strict native tests (${{ matrix.name }})
+        run: make test CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}
+      - name: Run UBSan + float-cast-overflow (${{ matrix.name }})
+        run: make sanitize CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}

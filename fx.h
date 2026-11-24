@@ -51,6 +51,22 @@ enum SatType : int32_t { kTube = 0, kTape = 1, kTransistor = 2 };
 static constexpr int32_t kParamMin[kNumParams] = {0, 0, 0, 0, 0, 0, 0, 0};
 static constexpr int32_t kParamMax[kNumParams] = {19, 100, 2, 100, 100, 100, 100, 100};
 
+// Nominal vintage rates; creative filter targets, not measured hardware models.
+struct VintageProfile { float hz; float anchor; float bandwidth; };
+static CRADOSSE_ALWAYS_INLINE VintageProfile vintageProfile(int32_t scene) {
+  switch (scene) {
+    case 8: return {40000.f, .32f, .42f};
+    case 9: return {48000.f, .44f, .38f};
+    case 10: return {26040.f, .58f, .40f};
+    case 11: return {30000.f, .52f, .32f};
+    default: return {0.f, 0.f, 0.f};
+  }
+}
+static CRADOSSE_ALWAYS_INLINE float vintageRate(VintageProfile p, float r, float fs) {
+  const float hz = p.hz * std::exp((p.anchor - r) * (4.f * 0.69314718f));
+  return hz < fs ? hz : fs;
+}
+
 static constexpr float kPi = 3.14159265f;
 static constexpr float kTubeBias = 0.4f;
 
@@ -90,10 +106,40 @@ static CRADOSSE_ALWAYS_INLINE float zapDenormal(float x) {
 
 // tanh rationnel, borné (Padé [3/2], C1 continu à +-3)
 static CRADOSSE_ALWAYS_INLINE float fast_tanh(float x) {
-  x = clampf(x, -3.f, 3.f);
+  if (x >= 3.f) return 1.f;
+  if (x <= -3.f) return -1.f;
   const float x2 = x * x;
   return x * (27.f + x2) / (27.f + 9.f * x2);
 }
+
+// 2x midpoint interpolation followed by a symmetric 9-tap half-band FIR.
+// Zero taps omitted; two base-rate samples of decimator group delay.
+struct CRADOSSE_HIDDEN Delay2 {
+  float z1=0.f, z2=0.f;
+  CRADOSSE_ALWAYS_INLINE float process(float x) { const float y=z2; z2=z1; z1=x; return y; }
+  CRADOSSE_ALWAYS_INLINE void reset() { z1=z2=0.f; }
+  CRADOSSE_ALWAYS_INLINE void zap() { z1=zapDenormal(z1); z2=zapDenormal(z2); }
+};
+
+static CRADOSSE_ALWAYS_INLINE float quantize(float x, int32_t bits, float noise, bool asym) {
+  if (bits >= 16) return x;
+  const float levels = static_cast<float>(1U << (bits - 1));
+  const float inv = static_cast<float>(1U << (16 - bits)) * (1.f / 32768.f);
+  x = clampf(x, -1.f, 1.f);
+  const float ladder = asym ? (x > 0.f ? 0.25f * inv : (x < 0.f ? -0.25f * inv : 0.f)) : 0.f;
+  return clampf(fastFloorf((x + ladder + noise * inv) * levels + 0.5f), -levels, levels - 1.f) * inv;
+}
+
+struct CRADOSSE_HIDDEN Decimator2x {
+  float mid1=0.f, mid2=0.f, mid3=0.f, end1=0.f, end2=0.f;
+  CRADOSSE_ALWAYS_INLINE void reset() { mid1=mid2=mid3=end1=end2=0.f; }
+  CRADOSSE_ALWAYS_INLINE void zap() { mid1=zapDenormal(mid1); mid2=zapDenormal(mid2); mid3=zapDenormal(mid3); end1=zapDenormal(end1); end2=zapDenormal(end2); }
+  CRADOSSE_ALWAYS_INLINE float process(float mid, float end) {
+    const float y = -0.0625f*(mid+mid3) + 0.3125f*(mid1+mid2) + 0.5f*end2;
+    mid3=mid2; mid2=mid1; mid1=mid; end2=end1; end1=end;
+    return y;
+  }
+};
 
 // soft clip final (cubique C1, gain unitaire f'(0)=1, strictement croissant et borné à [-1, 1])
 static CRADOSSE_ALWAYS_INLINE float softClip(float x) {
@@ -113,7 +159,7 @@ class CRADOSSE_HIDDEN Fx {
   constexpr Fx() {}
 
   void init(float fs) {
-    fs_ = fs > 1000.f ? fs : 48000.f;
+    fs_ = isFinitef(fs) && fs > 1000.f && fs <= 384000.f ? fs : 48000.f;
     agA_ = 1.f - std::exp(-1.f / (0.35f * fs_));              // AGC power ~350 ms
     agGainA_ = 1.f - std::exp(-1.f / (0.180f * fs_));         // AGC gain ~180 ms
     xfStep_ = 1.f / (0.015f * fs_);
@@ -145,7 +191,7 @@ class CRADOSSE_HIDDEN Fx {
     wowInc16_ = (0.15f * 16.f) / fs_;
 
     // Défauts synchronisés avec Preset 0 CLEAN
-    static const int32_t kDefaults[kNumParams] = {0, 22, 0, 0, 68, 15, 35, 0};
+    static const int32_t kDefaults[kNumParams] = {0, 22, 0, 0, 68, 15, 41, 0};
     for (int i = 0; i < kNumParams; ++i) p_[i] = kDefaults[i];
     sceneBits_ = 16;
     tempo_ = 0.f;
@@ -175,7 +221,14 @@ class CRADOSSE_HIDDEN Fx {
       dcX1_[0][c] = dcX1_[1][c] = dcY1_[0][c] = dcY1_[1][c] = 0.f;
       tapeZ_[c] = 0.f;
       distU1_[c] = distZ_[c] = distFb_[c] = 0.f;
-      held_[c] = 0.f;
+      held_[c] = oldHeld_[c] = 0.f;
+      vintagePre_[c] = vintagePost_[c] = 0.f;
+      satPrev_[c] = excPrev_[c] = 0.f;
+      for (int t=0;t<3;++t) satDec_[t][c].reset();
+      excDec_[c].reset();
+      excDry_[c].reset();
+      satDry_[c].reset();
+      finalDryA_[c].reset(); finalDryB_[c].reset();
       preZ_[c] = 0.f;
       deZ_[c] = 0.f;
       hpX1_[c] = hpY1_[c] = 0.f;
@@ -193,10 +246,11 @@ class CRADOSSE_HIDDEN Fx {
     agGain_ = 1.f;
     cachedTargetAg_ = 1.f;
     xf_ = 1.f;
-    typePrev_ = type_;
+    type_ = typePrev_ = pendingType_ = p_[kSatType];
     pendingTypeValid_ = false;
-    pendingType_ = type_;
     crusherPrimed_ = false;
+    satStateLive_ = excStateLive_ = distStateLive_ = compStateLive_ = false;
+    cleanSinceReset_ = false;
     satFade_ = distFade_ = compFade_ = crushFade_ = 0.f;
     ditherState_ = 0U;
     sampleTick_ = 0U;
@@ -217,8 +271,12 @@ class CRADOSSE_HIDDEN Fx {
     distWet_ = distWetT_;
     distA_ = distAT_;
     compMix_ = compMixT_;
+    compAmtN_ = compAmtT_; th_ = thT_; invRatio_ = invRatioT_; invStepSmooth_ = invStep_;
     compMakeup_ = compMakeupT_;
     crushMix_ = crushMixT_;
+    bitsBlend_ = bitsOn_ ? 1.f : 0.f;
+    quantPending_ = false; quantBlend_ = 1.f; sourceBits_ = activeBits_;
+    vintageMix_ = vintageMixT_; vintageA_ = vintageAT_;
     updateSatNorms();
   }
 
@@ -232,13 +290,12 @@ class CRADOSSE_HIDDEN Fx {
 
   // Mise à jour groupée d'un preset : évite 9 recalc() et les états déchirés
   void applyPreset(int32_t scene, const int32_t vals[7], int32_t bits) {
-    p_[kScene] = clampi(scene, kParamMin[kScene], kParamMax[kScene]);
+    setParam(kScene, scene);
     for (int i = 0; i < 7; ++i) {
       const uint8_t id = static_cast<uint8_t>(i + 1);
-      p_[id] = clampi(vals[i], kParamMin[id], kParamMax[id]);
+      setParam(id, vals[i]);
     }
-    sceneBits_ = clampi(bits, 2, 16);
-    dirty_ = true;
+    setSceneBits(bits);
   }
 
   int32_t getParam(uint8_t id) const { return id < kNumParams ? p_[id] : 0; }
@@ -251,6 +308,7 @@ class CRADOSSE_HIDDEN Fx {
   }
 
   float getTempo() const { return tempo_; }
+  float crusherTargetHz() const { return invStep_ * fs_; }
 
   void setSceneBits(int32_t bits) {
     bits = clampi(bits, 2, 16);
@@ -260,8 +318,8 @@ class CRADOSSE_HIDDEN Fx {
   }
 
   void setTouchActive(bool active, float xNorm, float yNorm) {
-    touchX_ = clampf(xNorm, 0.f, 1.f);
-    touchY_ = clampf(yNorm, 0.f, 1.f);
+    touchX_ = isFinitef(xNorm) ? clampf(xNorm, 0.f, 1.f) : touchX_;
+    touchY_ = isFinitef(yNorm) ? clampf(yNorm, 0.f, 1.f) : touchY_;
     if (active && !touchActive_ && touchEnv_ <= 0.0005f) {
       touchSmoothX_ = touchX_;
       touchSmoothY_ = touchY_;
@@ -272,6 +330,8 @@ class CRADOSSE_HIDDEN Fx {
   bool isTouchActive() const { return touchActive_; }
 
   float getGateEnv() const { return gateEnv_; }
+  float getCompressorGain() const { return gain_; }
+  float getAgcGain() const { return agGain_; }
 
   void process(const float *in, float *out, uint32_t frames) {
     if (frames == 0) return;
@@ -280,12 +340,13 @@ class CRADOSSE_HIDDEN Fx {
     for (uint32_t i = 0; i < frames; ++i) {
       const float sClean0 = in[2 * i];
       const float sClean1 = in[2 * i + 1];
-      if (!isFinitef(sClean0) || !isFinitef(sClean1)) {
+      if (!isFinitef(sClean0) || !isFinitef(sClean1) || std::fabs(sClean0) > 16.f || std::fabs(sClean1) > 16.f) {
         out[2 * i] = 0.f;
         out[2 * i + 1] = 0.f;
-        reset();
+        if (cleanSinceReset_ || dirty_) reset();
         continue;
       }
+      cleanSinceReset_ = true;
 
       const uint32_t tick = sampleTick_++;
 
@@ -315,9 +376,17 @@ class CRADOSSE_HIDDEN Fx {
       distWet_ += filterSmoothA_ * (distWetT_ - distWet_);
       compMix_ += filterSmoothA_ * (compMixT_ - compMix_);
       compMakeup_ += filterSmoothA_ * (compMakeupT_ - compMakeup_);
+      compAmtN_ += filterSmoothA_ * (compAmtT_ - compAmtN_);
+      th_ += filterSmoothA_ * (thT_ - th_);
+      invRatio_ += filterSmoothA_ * (invRatioT_ - invRatio_);
+      invStepSmooth_ += filterSmoothA_ * (invStep_ - invStepSmooth_);
+      vintageMix_ += filterSmoothA_ * (vintageMixT_ - vintageMix_);
+      vintageA_ += filterSmoothA_ * (vintageAT_ - vintageA_);
       crushMix_ += filterSmoothA_ * (crushMixT_ - crushMix_);
+      bitsBlend_ += stageFadeA_ * ((bitsOn_ ? 1.f : 0.f) - bitsBlend_);
+      
 
-      if ((tick & 7U) == 0U && std::fabs(satG_ - satGT_) > 1e-4f) {
+      if (satFade_ > 0.001f && (tick & 7U) == 0U && satG_ != normDrive_) {
         updateSatNorms();
       }
       if ((tick & 15U) == 0U) {
@@ -332,16 +401,21 @@ class CRADOSSE_HIDDEN Fx {
       compFade_ += stageFadeA_ * ((compOn_ ? 1.f : 0.f) - compFade_);
       crushFade_ += stageFadeA_ * ((crushOn_ ? 1.f : 0.f) - crushFade_);
 
+      const float satDry0 = satDry_[0].process(s0);
+      const float satDry1 = satDry_[1].process(s1);
       // 1. saturation avec pré/de-emphasis intégrée et fondu propre
       if (satFade_ > 0.001f) {
+        satStateLive_ = true;
         float sat0 = preEmphasis(s0, 0);
         float sat1 = preEmphasis(s1, 1);
         sat0 = saturate(sat0, 0, wow_);
         sat1 = saturate(sat1, 1, wow_);
         sat0 = deEmphasis(sat0, 0);
         sat1 = deEmphasis(sat1, 1);
-        s0 += satFade_ * (sat0 - s0);
-        s1 += satFade_ * (sat1 - s1);
+        const float dry0 = s0 + satFade_ * (satDry0 - s0);
+        const float dry1 = s1 + satFade_ * (satDry1 - s1);
+        s0 = dry0 + satFade_ * (sat0 - dry0);
+        s1 = dry1 + satFade_ * (sat1 - dry1);
         if (xf_ < 1.f) {
           xf_ += xfStep_;
           if (xf_ >= 1.f) {
@@ -353,6 +427,7 @@ class CRADOSSE_HIDDEN Fx {
               if (nextType != type_) {
                 typePrev_ = type_;
                 type_ = nextType;
+                clearTypeState(type_);
                 xf_ = 0.f;
               }
             }
@@ -363,20 +438,25 @@ class CRADOSSE_HIDDEN Fx {
         type_ = typePrev_ = pendingType_;
         xf_ = 1.f;
         pendingTypeValid_ = false;
-        for (int c = 0; c < 2; ++c) {
-          preZ_[c] = deZ_[c] = tapeZ_[c] = excZ_[c] = 0.f;
+        if (satStateLive_) for (int c = 0; c < 2; ++c) {
+          preZ_[c] = deZ_[c] = tapeZ_[c] = 0.f;
+          satPrev_[c] = 0.f;
+          for (int t=0;t<3;++t) satDec_[t][c].reset();
           dcX1_[0][c] = dcX1_[1][c] = dcY1_[0][c] = dcY1_[1][c] = 0.f;
         }
+        satStateLive_ = false;
       }
 
       // 2. distorsion ADAA + mix parallèle lissé + feedback interne stable
       if (distFade_ > 0.001f) {
+        distStateLive_ = true;
         const float d0 = distort(s0, 0);
         const float d1 = distort(s1, 1);
         const float dw = distFade_ * distWet_;
         s0 += dw * (d0 - s0);
         s1 += dw * (d1 - s1);
-      } else if (!distOn_) {
+      } else if (!distOn_ && distStateLive_) {
+        distStateLive_ = false;
         for (int c = 0; c < 2; ++c) {
           distU1_[c] = distZ_[c] = distFb_[c] = hpX1_[c] = hpY1_[c] = 0.f;
         }
@@ -384,6 +464,7 @@ class CRADOSSE_HIDDEN Fx {
 
       // 3. compression parallèle (peak / RMS blend + side-chain HP ~150 Hz)
       if (compFade_ > 0.001f) {
+        compStateLive_ = true;
         const float sc0 = s0 - scX1_[0] + scHpR_ * scY1_[0];
         const float sc1 = s1 - scX1_[1] + scHpR_ * scY1_[1];
         scX1_[0] = s0; scY1_[0] = sc0;
@@ -394,15 +475,16 @@ class CRADOSSE_HIDDEN Fx {
         const float scPwr = 0.5f * (sc0 * sc0 + sc1 * sc1);
         rmsEnv_ += rmsA_ * (scPwr - rmsEnv_);
 
-        // Sous-échantillonnage sqrt + pow tous les 4 échantillons (~83 us, invariant taille bloc)
-        if ((tick & 3U) == 0U) {
+        // Sous-échantillonnage sqrt + pow tous les 8 échantillons (~167 us, invariant taille bloc)
+        const bool updateDetector = (tick & 7U) == 0U;
+        if (updateDetector) {
           cachedRms_ = std::sqrt(rmsEnv_ + 1e-12f);
         }
         const float det = peak * (1.f - compAmtN_ * 0.5f) + cachedRms_ * (compAmtN_ * 0.5f);
         env_ += (det > env_ ? atk_ : rel_) * (det - env_);
 
-        if ((tick & 3U) == 0U) {
-          if (env_ > th_) {
+        if (updateDetector) {
+          if (env_ > th_ && invRatio_ != 1.f) {
             cachedTargetGain_ = std::pow(env_ / th_, invRatio_ - 1.f);
           } else {
             cachedTargetGain_ = 1.f;
@@ -411,16 +493,12 @@ class CRADOSSE_HIDDEN Fx {
         // Lissage anti-zipper rapide (l'attaque/relâchement est déjà portée par env_)
         gain_ += compGainSmoothA_ * (cachedTargetGain_ - gain_);
 
-        const float dry0 = s0;
-        const float dry1 = s1;
-        const float comp0 = dry0 * gain_ * compMakeup_;
-        const float comp1 = dry1 * gain_ * compMakeup_;
-        const float invNorm = 1.f / (1.f + compMix_);
-        const float mixed0 = (dry0 + compMix_ * comp0) * invNorm;
-        const float mixed1 = (dry1 + compMix_ * comp1) * invNorm;
-        s0 += compFade_ * (mixed0 - dry0);
-        s1 += compFade_ * (mixed1 - dry1);
-      } else if (!compOn_) {
+        // Collapse the two linear dry/wet interpolations into one stereo gain.
+        const float effectiveGain = 1.f + (compFade_ * compMix_) * (gain_ * compMakeup_ - 1.f);
+        s0 *= effectiveGain;
+        s1 *= effectiveGain;
+      } else if (!compOn_ && compStateLive_) {
+        compStateLive_ = false;
         env_ = rmsEnv_ = cachedRms_ = 0.f;
         gain_ = cachedTargetGain_ = 1.f;
         scX1_[0] = scX1_[1] = scY1_[0] = scY1_[1] = 0.f;
@@ -430,28 +508,54 @@ class CRADOSSE_HIDDEN Fx {
       if (crushFade_ > 0.001f) {
         const float mid = 0.5f * (s0 + s1);
         const float side = 0.5f * (s0 - s1);
-        if (!crusherPrimed_) {
+        vintagePre_[0] += vintageA_ * (mid - vintagePre_[0]);
+        vintagePre_[1] += vintageA_ * (side - vintagePre_[1]);
+        const float sampleMid = mid + vintageMix_ * (vintagePre_[0] - mid);
+        const float sampleSide = side + vintageMix_ * (vintagePre_[1] - side);
+        bool capture = !crusherPrimed_;
+        if (capture) {
           ph_ = 0.f;
-          held_[0] = bitsOn_ ? quantizeAsym(mid) : mid;
-          held_[1] = (bitsOn_ && std::fabs(side) > 1e-7f) ? quantizeDither(side) : side;
+          quantPending_ = false;
+          quantBlend_ = 1.f;
+          sourceBits_ = activeBits_;
           crusherPrimed_ = true;
         } else {
-          ph_ += invStep_;
-          if (ph_ >= 1.f) {
-            ph_ -= 1.f;
-            held_[0] = bitsOn_ ? quantizeAsym(mid) : mid;
-            held_[1] = (bitsOn_ && std::fabs(side) > 1e-7f) ? quantizeDither(side) : side;
+          ph_ += invStepSmooth_;
+          if (ph_ >= 1.f) { ph_ -= 1.f; capture = true; }
+        }
+        if (capture) {
+          if (quantPending_) {
+            quantBlend_ = 0.f;
+            quantPending_ = false;
+          }
+          const float samples[2] = {sampleMid, sampleSide};
+          for (int c = 0; c < 2; ++c) {
+            const bool audible = c == 0 || std::fabs(samples[c]) > 1e-7f;
+            const float noise = audible && (bitsOn_ || (quantBlend_ < 1.f && sourceBits_ < 16)) ? nextDither() : 0.f;
+            held_[c] = audible ? quantize(samples[c], activeBits_, noise, c == 0) : samples[c];
+            if (quantBlend_ < 1.f)
+              oldHeld_[c] = audible ? quantize(samples[c], sourceBits_, noise, c == 0) : samples[c];
           }
         }
-        const float cMid = held_[0];
-        const float cSide = held_[1];
-        const float midMix = bitsOn_ ? crushMix_ : (crushMix_ * 0.85f);
+        float cMid = held_[0], cSide = held_[1];
+        if (quantBlend_ < 1.f) {
+          cMid = oldHeld_[0] + quantBlend_ * (cMid - oldHeld_[0]);
+          cSide = oldHeld_[1] + quantBlend_ * (cSide - oldHeld_[1]);
+          quantBlend_ += stageFadeA_ * (1.f - quantBlend_);
+          if (quantBlend_ >= 0.999f) { quantBlend_ = 1.f; sourceBits_ = activeBits_; }
+        }
+        vintagePost_[0] += vintageA_ * (cMid - vintagePost_[0]);
+        vintagePost_[1] += vintageA_ * (cSide - vintagePost_[1]);
+        cMid += vintageMix_ * (vintagePost_[0] - cMid);
+        cSide += vintageMix_ * (vintagePost_[1] - cSide);
+        const float midMix = crushMix_ * (0.85f + 0.15f * bitsBlend_);
         const float mixedMid = mid + crushFade_ * midMix * (cMid - mid);
         const float mixedSide = side + crushFade_ * crushMix_ * (cSide - side);
         s0 = mixedMid + mixedSide;
         s1 = mixedMid - mixedSide;
-      } else {
+      } else if (crusherPrimed_) {
         crusherPrimed_ = false;
+        vintagePre_[0] = vintagePre_[1] = vintagePost_[0] = vintagePost_[1] = 0.f;
         ph_ = 0.f;
       }
 
@@ -493,7 +597,10 @@ class CRADOSSE_HIDDEN Fx {
           cachedTargetAg_ = 1.f;
         } else if (gateEnv_ > 0.5f) {
           if (agIn_ > 1e-7f && agOut_ > 1e-9f) {
-            cachedTargetAg_ = clampf(std::sqrt(agIn_ / agOut_), 0.25f, 2.f);
+            // Clamp in the power domain before division and square root.
+            if (agIn_ <= agOut_ * 0.0625f) cachedTargetAg_ = 0.25f;
+            else if (agIn_ >= agOut_ * 4.f) cachedTargetAg_ = 2.f;
+            else cachedTargetAg_ = clampf(std::sqrt(agIn_ / agOut_), 0.25f, 2.f);
           } else {
             cachedTargetAg_ = 1.f;
           }
@@ -503,8 +610,11 @@ class CRADOSSE_HIDDEN Fx {
       s0 *= agGain_;
       s1 *= agGain_;
 
+      const float excDry0 = excDry_[0].process(s0);
+      const float excDry1 = excDry_[1].process(s1);
       // 8. exciter harmonique passe-haut ~3.2 kHz (progressif + crossfade TYPE lissé)
       if (satFade_ > 0.001f) {
+        excStateLive_ = true;
         const float excPrev = (typePrev_ == kTube) ? 0.14f : 0.08f;
         const float excCurr = (type_ == kTube) ? 0.14f : 0.08f;
         const float excType = (xf_ >= 1.f) ? excCurr : (excPrev + (excCurr - excPrev) * xf_);
@@ -513,8 +623,17 @@ class CRADOSSE_HIDDEN Fx {
         excZ_[1] += excA_ * (s1 - excZ_[1]);
         const float hp0 = s0 - excZ_[0];
         const float hp1 = s1 - excZ_[1];
-        s0 += exc * fast_tanh(hp0 * 2.5f);
-        s1 += exc * fast_tanh(hp1 * 2.5f);
+        s0 += exc * excDec_[0].process(fast_tanh((hp0 + excPrev_[0]) * 1.25f), fast_tanh(hp0 * 2.5f));
+        s1 += exc * excDec_[1].process(fast_tanh((hp1 + excPrev_[1]) * 1.25f), fast_tanh(hp1 * 2.5f));
+        s0 += satFade_ * (excDry0 - (hp0 + excZ_[0]));
+        s1 += satFade_ * (excDry1 - (hp1 + excZ_[1]));
+        excPrev_[0] = hp0; excPrev_[1] = hp1;
+      } else if (!satOn_ && excStateLive_) {
+        excStateLive_ = false;
+        for (int c = 0; c < 2; ++c) {
+          excZ_[c] = excPrev_[c] = 0.f;
+          excDec_[c].reset();
+        }
       }
 
       // 9. output DC block transparent (~5 Hz)
@@ -536,8 +655,15 @@ class CRADOSSE_HIDDEN Fx {
         reset();
         continue;
       }
-      out[2 * i] = softClip(s0);
-      out[2 * i + 1] = softClip(s1);
+      const float delay0 = finalDryA_[0].process(sClean0);
+      const float delay1 = finalDryA_[1].process(sClean1);
+      const float delay4L = finalDryB_[0].process(delay0);
+      const float delay4R = finalDryB_[1].process(delay1);
+      const float align = satFade_ > 0.001f ? satFade_ : 0.f;
+      const float wet = clampf((satFade_ + distFade_ + compFade_ + crushFade_ + touchEnv_), 0.f, 1.f);
+      const float dryAlign = (1.f - wet) * align;
+      out[2 * i] = clampf(sClean0 + wet * (softClip(s0) - sClean0 + dryAlign * (delay4L - sClean0)), -1.f, 1.f);
+      out[2 * i + 1] = clampf(sClean1 + wet * (softClip(s1) - sClean1 + dryAlign * (delay4R - sClean1)), -1.f, 1.f);
 
       // Purge périodique des dénormaux (tous les 64 échantillons, invariant taille bloc)
       if ((tick & 63U) == 63U) {
@@ -555,6 +681,21 @@ class CRADOSSE_HIDDEN Fx {
     gateDet_ = zapDenormal(gateDet_);
     gateEnv_ = zapDenormal(gateEnv_);
     touchEnv_ = zapDenormal(touchEnv_);
+    touchSmoothX_ = zapDenormal(touchSmoothX_);
+    touchSmoothY_ = zapDenormal(touchSmoothY_);
+    satFade_ = zapDenormal(satFade_);
+    distFade_ = zapDenormal(distFade_);
+    compFade_ = zapDenormal(compFade_);
+    crushFade_ = zapDenormal(crushFade_);
+    satDriveN_ = zapDenormal(satDriveN_);
+    distWet_ = zapDenormal(distWet_);
+    compMix_ = zapDenormal(compMix_);
+    compAmtN_ = zapDenormal(compAmtN_);
+    vintageMix_ = zapDenormal(vintageMix_);
+    crushMix_ = zapDenormal(crushMix_);
+    bitsBlend_ = zapDenormal(bitsBlend_);
+    cachedRms_ = zapDenormal(cachedRms_);
+
     for (int c = 0; c < 2; ++c) {
       dcY1_[0][c] = zapDenormal(dcY1_[0][c]);
       dcY1_[1][c] = zapDenormal(dcY1_[1][c]);
@@ -566,6 +707,23 @@ class CRADOSSE_HIDDEN Fx {
       deZ_[c] = zapDenormal(deZ_[c]);
       scY1_[c] = zapDenormal(scY1_[c]);
       excZ_[c] = zapDenormal(excZ_[c]);
+      excPrev_[c] = zapDenormal(excPrev_[c]);
+      for (int t=0;t<3;++t) satDec_[t][c].zap();
+      excDec_[c].zap();
+      excDry_[c].zap();
+      satDry_[c].zap();
+      finalDryA_[c].zap(); finalDryB_[c].zap();
+      satPrev_[c] = zapDenormal(satPrev_[c]);
+      vintagePre_[c] = zapDenormal(vintagePre_[c]);
+      vintagePost_[c] = zapDenormal(vintagePost_[c]);
+      held_[c] = zapDenormal(held_[c]);
+      oldHeld_[c] = zapDenormal(oldHeld_[c]);
+      distU1_[c] = zapDenormal(distU1_[c]);
+      hpX1_[c] = zapDenormal(hpX1_[c]);
+      scX1_[c] = zapDenormal(scX1_[c]);
+      outDcX_[c] = zapDenormal(outDcX_[c]);
+      dcX1_[0][c] = zapDenormal(dcX1_[0][c]);
+      dcX1_[1][c] = zapDenormal(dcX1_[1][c]);
       outDcY_[c] = zapDenormal(outDcY_[c]);
     }
   }
@@ -589,30 +747,33 @@ class CRADOSSE_HIDDEN Fx {
 
   CRADOSSE_ALWAYS_INLINE float satCore(int32_t type, float x, int c, float wow) {
     float y;
+    const float mid = 0.5f * (x + satPrev_[c]);
     switch (type) {
       case kTube: {
-        y = (fast_tanh(satG_ * x + tubeBias_) - tubeOff_) * tubeNorm_;
+        y = ((satDec_[0][c].process(fast_tanh(satG_ * mid + tubeBias_), fast_tanh(satG_ * x + tubeBias_))) - tubeOff_) * tubeNorm_;
         y = dcBlock(y, 0, c);
         break;
       }
       case kTape: {
-        y = fast_tanh(satG_ * x * wow) * satNorm_;
+        y = satDec_[1][c].process(fast_tanh(satG_ * mid * wow), fast_tanh(satG_ * x * wow)) * satNorm_;
         tapeZ_[c] += tapeA_ * (y - tapeZ_[c]);
         y = tapeZ_[c];
         break;
       }
       default:
         y = (x >= 0.f) ? fast_tanh(satG_ * x) : 0.85f * fast_tanh(satG_ * 2.f * x);
-        y = dcBlock(y, 1, c) * transNorm_;
+        const float m = mid >= 0.f ? fast_tanh(satG_ * mid) : 0.85f * fast_tanh(satG_ * 2.f * mid);
+        y = dcBlock(satDec_[2][c].process(m, y), 1, c) * transNorm_;
         break;
     }
     return y;
   }
 
   CRADOSSE_ALWAYS_INLINE float saturate(float x, int c, float wow) {
-    if (xf_ >= 1.f) return satCore(type_, x, c, wow);
+    if (xf_ >= 1.f) { const float y = satCore(type_, x, c, wow); satPrev_[c] = x; return y; }
     const float a = satCore(typePrev_, x, c, wow);
     const float b = satCore(type_, x, c, wow);
+    satPrev_[c] = x;
     return a + (b - a) * xf_;
   }
 
@@ -626,6 +787,9 @@ class CRADOSSE_HIDDEN Fx {
       y = 1.f;
     } else if (u <= -1.f && u1 <= -1.f) {
       y = -1.f;
+    } else if (u >= -1.f && u <= 1.f && u1 >= -1.f && u1 <= 1.f) {
+      // Exact integral of the linear region; avoids cancellation and division.
+      y = 0.5f * (u + u1);
     } else if (std::fabs(du) > 1e-4f) {
       y = (clipF1(u) - clipF1(u1)) / du;
     } else {
@@ -648,25 +812,12 @@ class CRADOSSE_HIDDEN Fx {
     const float r1 = static_cast<float>(ditherState_ >> 8) * (1.f / 16777216.f);
     ditherState_ = ditherState_ * 1664525U + 1013904223U;
     const float r2 = static_cast<float>(ditherState_ >> 8) * (1.f / 16777216.f);
-    return (r1 - r2) * invLevels_;
+    return r1 - r2;
   }
 
-  CRADOSSE_ALWAYS_INLINE float quantizeAsym(float x) {
-    // dither TPDF + asymétrie R-2R vintage strictement nulle à 0 (aucun offset DC sur silence)
-    x = clampf(x, -2.f, 2.f);
-    const float d = nextDither();
-    const float ladder = (x > 0.f) ? (0.25f * invLevels_)
-                       : ((x < 0.f) ? (-0.25f * invLevels_) : 0.f);
-    return fastFloorf((x + ladder + d) * levels_ + 0.5f) * invLevels_;
-  }
-
-  CRADOSSE_ALWAYS_INLINE float quantizeDither(float x) {
-    x = clampf(x, -2.f, 2.f);
-    const float d = nextDither();
-    return fastFloorf((x + d) * levels_ + 0.5f) * invLevels_;
-  }
 
   CRADOSSE_ALWAYS_INLINE void updateSatNorms() {
+    normDrive_ = satG_;
     const float g = satG_ > 0.01f ? satG_ : 0.01f;
     const float posT = fast_tanh(g);
     satNorm_ = 1.f / posT;
@@ -679,6 +830,14 @@ class CRADOSSE_HIDDEN Fx {
     const float neg = tubeOff_ + fast_tanh(satG_ - tubeBias_);
     const float denom = pos > neg ? pos : neg;
     tubeNorm_ = 1.f / (denom > 0.01f ? denom : 0.01f);
+  }
+
+  void clearTypeState(int32_t type) {
+    for (int c = 0; c < 2; ++c) {
+      satDec_[type][c].reset();
+      if (type == kTape) tapeZ_[c] = 0.f;
+      else { const int slot = type == kTube ? 0 : 1; dcX1_[slot][c] = dcY1_[slot][c] = 0.f; }
+    }
   }
 
   void recalc() {
@@ -705,6 +864,7 @@ class CRADOSSE_HIDDEN Fx {
     } else if (requestedType != type_) {
       typePrev_ = type_;
       type_ = requestedType;
+      clearTypeState(type_);
       xf_ = 0.f;
       pendingType_ = requestedType;
       pendingTypeValid_ = false;
@@ -723,20 +883,24 @@ class CRADOSSE_HIDDEN Fx {
     distAT_ = clampf(1.f - std::exp(-2.f * kPi * fcDist / fs_), 0.f, 1.f);
 
     const float amt = p_[kCompAmt] * 0.01f;
-    compAmtN_ = amt;
-    compMixT_ = p_[kCompMix] * 0.02f;
+    compAmtT_ = amt;
+    compMixT_ = p_[kCompMix] * 0.01f;
     compOn_ = (amt > 0.001f) && (compMixT_ > 0.001f);
     // Comp Amount curve : ratio 4:1 -> 20:1, seuil -8 -> -40 dB
     const float ratio = 4.f + 16.f * amt;
-    invRatio_ = 1.f / ratio;
+    invRatioT_ = 1.f / ratio;
     const float thDb = -8.f - 32.f * amt;
-    th_ = std::pow(10.f, thDb * 0.05f);
-    const float mkDb = clampf(-thDb * (1.f - invRatio_) * 0.45f, 0.f, 15.f);
+    thT_ = std::pow(10.f, thDb * 0.05f);
+    const float mkDb = clampf(-thDb * (1.f - invRatioT_) * 0.45f, 0.f, 15.f);
     compMakeupT_ = std::pow(10.f, mkDb * 0.05f);
 
     // crusher : free rate ou tempo-synced sur harmoniques musicales audibles
     const float r = p_[kCrushRate] * 0.01f;
-    if (tempo_ > 0.f && r >= 0.01f) {
+    const VintageProfile profile = vintageProfile(p_[kScene]);
+    vintageMixT_ = profile.hz > 0.f ? 1.f : 0.f;
+    if (profile.hz > 0.f) {
+      invStep_ = vintageRate(profile, r, fs_) / fs_;
+    } else if (tempo_ > 0.f && r >= 0.01f) {
       static const float kMults[8] = {12288.f, 8192.f, 6144.f, 4096.f, 2048.f, 1024.f, 512.f, 256.f};
       const int32_t idx = clampi(static_cast<int32_t>(r * 7.99f), 0, 7);
       const float mult = kMults[idx];
@@ -745,10 +909,13 @@ class CRADOSSE_HIDDEN Fx {
     } else {
       invStep_ = 1.f / (1.f + 47.f * r * r);
     }
+    vintageAT_ = profile.hz > 0.f ? 1.f - std::exp(-2.f*kPi*profile.bandwidth*invStep_) : 1.f;
     const int32_t bits = clampi(sceneBits_, 2, 16);
+    if (bits != activeBits_) {
+      if (!quantPending_) sourceBits_ = activeBits_;
+      quantPending_ = true; activeBits_ = bits;
+    }
     bitsOn_ = bits < 16;
-    levels_ = std::ldexp(1.f, bits - 1);
-    invLevels_ = 1.f / levels_;
     crushOn_ = (invStep_ < 0.999f) || bitsOn_;
     // Quand bits < 16, quantifier à 100% (DAC authentique même à RATE=0) ; sinon proportionnel à RATE
     crushMixT_ = bitsOn_ ? 1.f : clampf(r, 0.f, 1.f);
@@ -759,7 +926,7 @@ class CRADOSSE_HIDDEN Fx {
 
   float fs_ = 48000.f;
   int32_t p_[kNumParams] = {0};
-  volatile bool dirty_ = false;
+  bool dirty_ = false;
   int32_t type_ = kTube, typePrev_ = kTube;
   float xf_ = 1.f, xfStep_ = 0.01f;
   int32_t pendingType_ = kTube;
@@ -773,6 +940,7 @@ class CRADOSSE_HIDDEN Fx {
   float agIn_ = 0.f, agOut_ = 0.f, agGain_ = 1.f, cachedTargetAg_ = 1.f;
 
   bool satOn_ = false;
+  float normDrive_ = -1.f;
   float satGT_ = 0.1f, satG_ = 0.1f, satNorm_ = 1.f, transNorm_ = 1.f;
   float satDriveNT_ = 0.f, satDriveN_ = 0.f;
   float tubeBias_ = kTubeBias, tubeOff_ = 0.f, tubeNorm_ = 1.f;
@@ -790,7 +958,8 @@ class CRADOSSE_HIDDEN Fx {
   float hpX1_[2] = {0.f, 0.f}, hpY1_[2] = {0.f, 0.f};
 
   bool compOn_ = false;
-  float compAmtN_ = 0.f;
+  float compAmtN_ = 0.f, compAmtT_ = 0.f, thT_ = 0.5f, invRatioT_ = 1.f / 12.f;
+  float invStepSmooth_ = 1.f;
   float compMixT_ = 0.f, compMix_ = 0.f;
   float compMakeupT_ = 1.f, compMakeup_ = 1.f;
   float th_ = 0.5f, invRatio_ = 1.f / 12.f;
@@ -800,12 +969,26 @@ class CRADOSSE_HIDDEN Fx {
   float gain_ = 1.f, cachedTargetGain_ = 1.f;
   float compFade_ = 0.f;
 
+  float vintageMix_ = 0.f, vintageMixT_ = 0.f, vintageA_ = 1.f, vintageAT_ = 1.f;
+  float vintagePre_[2] = {}, vintagePost_[2] = {};
   bool crushOn_ = false, bitsOn_ = false;
   int32_t sceneBits_ = 16;
-  float invStep_ = 1.f, ph_ = 0.f, levels_ = 32768.f, invLevels_ = 1.f / 32768.f;
+  float invStep_ = 1.f, ph_ = 0.f;
   float crushMixT_ = 0.f, crushMix_ = 0.f;
   bool crusherPrimed_ = false;
   float held_[2] = {0.f, 0.f};
+  float bitsBlend_ = 0.f;
+  bool quantPending_ = false;
+  float oldHeld_[2] = {};
+  float quantBlend_ = 1.f;
+  int32_t sourceBits_ = 16;
+  int32_t activeBits_ = 16;
+  bool satStateLive_ = false, excStateLive_ = false, distStateLive_ = false, compStateLive_ = false;
+  bool cleanSinceReset_ = false;
+  Delay2 excDry_[2], satDry_[2];
+  Delay2 finalDryA_[2], finalDryB_[2];
+  Decimator2x satDec_[3][2], excDec_[2];
+  float satPrev_[2] = {0.f, 0.f}, excPrev_[2] = {0.f, 0.f};
   float crushFade_ = 0.f;
   uint32_t ditherState_ = 0U;
   uint32_t sampleTick_ = 0U;

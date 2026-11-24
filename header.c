@@ -38,7 +38,7 @@ const __unit_header genericfx_unit_header_t unit_header = {
             {0, 100, 0, 0, k_unit_param_type_percent, 0, 0, 0, {"DIST"}},        // 3 : drive distorsion
             {0, 100, 0, 68, k_unit_param_type_percent, 0, 0, 0, {"TONE"}},       // 4 : tone distorsion
             {0, 100, 0, 15, k_unit_param_type_percent, 0, 0, 0, {"COMP"}},        // 5 : quantité de compression
-            {0, 100, 0, 35, k_unit_param_type_percent, 0, 0, 0, {"MIX"}},        // 6 : mix compression parallèle
+            {0, 100, 0, 41, k_unit_param_type_percent, 0, 0, 0, {"MIX"}},        // 6 : mix compression parallèle
             {0, 100, 0, 0, k_unit_param_type_percent, 0, 0, 0, {"RATE"}},        // 7 : réduction de fréquence
         },
     },
@@ -50,7 +50,7 @@ const __unit_header genericfx_unit_header_t unit_header = {
         {k_genericfx_param_assign_depth, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 0},  // DIST <- slider
         {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 68},  // TONE
         {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 15},  // COMP
-        {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 35},  // MIX
+        {k_genericfx_param_assign_none, k_genericfx_curve_linear, k_genericfx_curve_unipolar, 0, 100, 41},  // MIX
         {k_genericfx_param_assign_x, k_genericfx_curve_exp, k_genericfx_curve_unipolar, 0, 100, 0},         // RATE <- pad X
     },
 };

@@ -55,3 +55,64 @@
 
 ## v1.19.0
 - Paramètre SCENE renommé en PRESETS.
+
+## Pass 11
+Remove unused crusher state; add impulse latency matrix, stereo in-place BITS stress and paired native benchmark. Update cumulative roadmap.
+
+## Pass 12
+Added isolated 64x coherent reference regression; 47 native tests. No production DSP changes. See ROADMAP.md.
+
+## Pass 13
+Added held-touch gate timing and stereo quantizer transition regression tests; no production DSP change. See ROADMAP.md.
+
+## Pass 14
+Dual quantizer crossfade with shared TPDF draw at capture; existing transition peak 0.371302 -> 0.291746. Native and UBSan/float-cast-overflow 49/49. Rapid retarget continuity and target CPU remain unverified. See ROADMAP.md.
+
+## Pass 15
+BITS requests are coalesced until the current crossfade completes. Native and UBSan 50/50. Peak delta 0.345763 versus 0.291746 previously: a tradeoff, not an overall improvement. See ROADMAP.md for remaining work. No ARM build.
+
+## Pass 16
+Independent 4 ms BITS fade time constant; other stage fades unchanged. Peak delta 0.344443 (pass 15: 0.345763; pass 14: 0.291746). Rapid convergence 2544 samples at 48 kHz. Native and UBSan 50/50. No ARM build or CPU comparison. See ROADMAP.md.
+
+
+## Pass 17
+Restored pass 14 DSP and tests after continuous offset candidate failed peak regression (0.370253). Production peak 0.291746; threshold 0.30. 49/49 native and UBSan tests. Queued-policy test no longer applicable. Earlier pass 15/16 notes are historical. No ARM binary.
+
+
+### Pass 18
+AGC clamps in power domain before division/sqrt; gain diagnostics and independent recovery test at three sample rates. 50/50 native and sanitizer tests. No measured comparative CPU gain claimed. See ROADMAP.md. No ARM binary.
+
+
+## Pass 19
+Shared stereo compressor makeup multiplication (floating-point rounding order changes). Added 18 coherent 64x reference conditions for isolated nonlinear shapes, 9–11 kHz, drive 3/10. Selected folded-bin attenuation 8.11–16.24 dB with existing FIR; not a full-chain alias measurement. 51 native and sanitizer tests passed. CPU benefit not established; ARM and hardware unverified. See ROADMAP.md.
+
+## Pass 20
+Shared effective stereo compressor gain; alternating-level gain continuity regression at three sample rates. See ROADMAP.md.
+
+## Pass 21
+Exact saturation plateau early return; 54 native and sanitizer tests pass. Three paired native benchmark runs show median mean preset timing 133.4145 to 119.7185 ns/frame. Dynamic threshold recovery measured at three rates. ARM and full-chain spectral reference remain pending. See ROADMAP.md.
+
+## Pass 22
+
+ADAA linear-region midpoint replaces subtract/divide, reducing cancellation. FIR analytic response and two-tone distortion/exciter stability tests added. 56 native and UBSan tests pass. FIR unchanged; full-chain spectral reference and target CPU remain unverified.
+
+
+### Pass 23
+
+Invalid sample rates fall back to 48 kHz; invalid XY coordinates retain their previous values. Shared stereo dry alignment calculation. Added full-chain block partition regression across 60 scene/rate combinations. 58 native and sanitizer tests pass; target build and spectral reference remain outstanding.
+
+## Pass 24
+
+Updated symmetric decimator coefficients to -0.0625, 0.3125, 0.5; unchanged group delay. Three candidates compared analytically; 60 native and sanitizer tests passed, including full-chain spectral fingerprints. See ROADMAP.md and fir-baseline-pass23.log for comparison. Target CPU and listening not validated.
+
+
+## Pass 25
+Exact power-of-two quantizer reciprocal; isolated double precision oracle; 61 native and sanitizer tests passed. ARM and hardware validation pending.
+
+## Pass 26 — local consolidation
+
+62 native tests on GCC and Clang, plus GCC sanitizers. Exact symmetric quantizer ties verified. Added `make sanitize`, corrected test indentation and aligned native CI. Production DSP unchanged. See ROADMAP.md and VALIDATION_HARDWARE.md. No ARM build or hardware certification.
+
+## Pass 27 — official logue-sdk v2 ARM build & backlog remediation
+
+Zero-spin seqlock + bounded `unit_render` snapshot (`RT-01`, `RT-04`), Cortex-M7 PLT elimination on `Decimator2x`/`Delay2`/`vintageRate`/`unit_reset`, `reset()` mid-`TYPE` reconciliation (`DSP-08`), isolated `excStateLive_` (`DSP-10`), O(1) invalid-frame burst handling (`DSP-12`), split `build/native` & `build/sanitize` with flag stamps + GCC/Clang CI matrix (`QA-04`–`QA-06`), 65/65 strict & UBSan tests, and reproducible `cradosse.nts3unit` official SDK build (`RT-02`, `QA-02`).

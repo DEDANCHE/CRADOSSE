@@ -7,3 +7,5 @@ build/
 *.list
 *.map
 *.lst
+*.log
+*.csv

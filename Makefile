@@ -4,23 +4,56 @@ CC ?= cc
 CXX ?= c++
 CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -Werror -O2
 CXXFLAGS ?= -std=c++11 -Wall -Wextra -Wpedantic -Werror -O2
-.PHONY: test clean sdk-check
 
-test: build/test_dsp build/test_unit
-	./build/test_dsp
-	./build/test_unit
+NATIVE_DIR := build/native
+SAN_DIR := build/sanitize
+SAN_FLAGS := -fsanitize=undefined,float-cast-overflow -fno-sanitize-recover=all
 
-build/test_dsp: tests/test_dsp.cpp fx.h
-	@mkdir -p build
+.PHONY: test sanitize benchmark clean sdk-check FORCE
+
+test: $(NATIVE_DIR)/test_dsp $(NATIVE_DIR)/test_unit
+	./$(NATIVE_DIR)/test_dsp
+	./$(NATIVE_DIR)/test_unit
+
+$(NATIVE_DIR)/flags.stamp: FORCE
+	@mkdir -p $(NATIVE_DIR)
+	@printf '%s\n' "$(CC)|$(CXX)|$(CFLAGS)|$(CXXFLAGS)" > $@.tmp
+	@cmp -s $@.tmp $@ || mv $@.tmp $@
+	@rm -f $@.tmp
+
+$(NATIVE_DIR)/test_dsp: tests/test_dsp.cpp fx.h $(NATIVE_DIR)/flags.stamp
 	$(CXX) $(CXXFLAGS) $< -o $@
 
-build/header.o: header.c tests/unit_genericfx.h
-	@mkdir -p build
+$(NATIVE_DIR)/header.o: header.c tests/unit_genericfx.h $(NATIVE_DIR)/flags.stamp
 	$(CC) $(CFLAGS) -Itests -c $< -o $@
 
-build/test_unit: tests/test_unit.cpp unit.cc fx.h tests/unit_genericfx.h build/header.o
-	@mkdir -p build
-	$(CXX) $(CXXFLAGS) -Itests $< build/header.o -o $@
+$(NATIVE_DIR)/test_unit: tests/test_unit.cpp unit.cc fx.h tests/unit_genericfx.h $(NATIVE_DIR)/header.o $(NATIVE_DIR)/flags.stamp
+	$(CXX) $(CXXFLAGS) -Itests $< $(NATIVE_DIR)/header.o -o $@
+
+benchmark: $(NATIVE_DIR)/benchmark
+	./$(NATIVE_DIR)/benchmark
+
+$(NATIVE_DIR)/benchmark: tests/benchmark.cpp unit.cc fx.h tests/unit_genericfx.h $(NATIVE_DIR)/header.o $(NATIVE_DIR)/flags.stamp
+	$(CXX) $(CXXFLAGS) -Itests $< $(NATIVE_DIR)/header.o -o $@
+
+$(SAN_DIR)/flags.stamp: FORCE
+	@mkdir -p $(SAN_DIR)
+	@printf '%s\n' "$(CC)|$(CXX)|$(CFLAGS)|$(CXXFLAGS)|$(SAN_FLAGS)" > $@.tmp
+	@cmp -s $@.tmp $@ || mv $@.tmp $@
+	@rm -f $@.tmp
+
+$(SAN_DIR)/test_dsp: tests/test_dsp.cpp fx.h $(SAN_DIR)/flags.stamp
+	$(CXX) $(CXXFLAGS) $(SAN_FLAGS) $< -o $@
+
+$(SAN_DIR)/header.o: header.c tests/unit_genericfx.h $(SAN_DIR)/flags.stamp
+	$(CC) $(CFLAGS) $(SAN_FLAGS) -Itests -c $< -o $@
+
+$(SAN_DIR)/test_unit: tests/test_unit.cpp unit.cc fx.h tests/unit_genericfx.h $(SAN_DIR)/header.o $(SAN_DIR)/flags.stamp
+	$(CXX) $(CXXFLAGS) $(SAN_FLAGS) -Itests $< $(SAN_DIR)/header.o -o $@
+
+sanitize: $(SAN_DIR)/test_dsp $(SAN_DIR)/test_unit
+	./$(SAN_DIR)/test_dsp
+	./$(SAN_DIR)/test_unit
 
 sdk-check:
 	@test -n "$(LOGUE_SDK_DIR)" || (echo 'Set LOGUE_SDK_DIR to your logue-sdk checkout.'; exit 2)

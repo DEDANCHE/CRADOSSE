@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <complex>
 
 static unit_runtime_genericfx_context_t s_ctx = {1024U, 1024U, nullptr};
 
@@ -65,7 +66,7 @@ static bool editedIndicatorTest() {
   unit_set_param_value(satfx::kSatDrive, 80);  // modified
   if (std::strcmp(unit_get_param_str_value(satfx::kScene, 10), "SP1200*") != 0) return false;
 
-  unit_set_param_value(satfx::kScene, 10);
+  unit_set_param_value(satfx::kSatDrive, 54);
   return std::strcmp(unit_get_param_str_value(satfx::kScene, 10), "SP1200") == 0;
 }
 
@@ -126,16 +127,142 @@ static bool tempoQ1616Test() {
   auto desc = makeDesc();
   if (unit_init(&desc) != k_unit_err_none) return false;
   unit_set_tempo((125U << 16) | 32768U);
+  float buf[2] = {};
+  unit_render(buf, buf, 1);
   if (std::fabs(s_fx.getTempo() - 125.5f) > 1e-3f) return false;
   unit_reset();
+  unit_render(buf, buf, 1);
   return std::fabs(s_fx.getTempo() - 125.5f) < 1e-3f;
 }
 
+static bool lifecycleTest() {
+  auto desc = makeDesc();
+  if (unit_init(&desc) != k_unit_err_none) return false;
+  float buf[2] = {};
+  unit_touch_event(0, k_unit_touch_phase_moved, 500, 500);
+  unit_render(buf, buf, 1);
+  if (s_fx.isTouchActive()) return false;
+  unit_touch_event(0, k_unit_touch_phase_began, 500, 500);
+  unit_render(buf, buf, 1);
+  if (!s_fx.isTouchActive()) return false;
+  unit_suspend(); unit_resume(); unit_render(buf, buf, 1);
+  return !s_fx.isTouchActive();
+}
+
+static bool seqlockContentionAndResetRetentionTest() {
+  auto desc = makeDesc();
+  if (unit_init(&desc) != k_unit_err_none) return false;
+  float buf[8] = {0.2f, -0.2f, 0.1f, -0.1f, 0.2f, -0.2f, 0.1f, -0.1f};
+  unit_render(buf, buf, 4);
+
+  // Simulate an interrupted control write (odd s_seq) + concurrent unit_reset
+  unit_touch_event(0, k_unit_touch_phase_began, 600, 700);
+  unit_render(buf, buf, 4);
+  if (!s_fx.isTouchActive()) return false;
+
+  s_seq.fetch_add(1U, std::memory_order_acq_rel);  // odd: writer preempted mid-update
+  s_ctrl.params[satfx::kSatDrive] = 99;
+  s_pendingReset.store(true, std::memory_order_release);
+  // Audio callback must NOT spin, must NOT apply torn params[kSatDrive]=99, and MUST honor reset
+  unit_render(buf, buf, 4);
+  if (s_fx.getParam(satfx::kSatDrive) == 99 || s_fx.isTouchActive()) {
+    s_seq.fetch_add(1U, std::memory_order_release);
+    return false;
+  }
+  // Finish control write (even s_seq): next render applies snapshot cleanly
+  s_seq.fetch_add(1U, std::memory_order_release);
+  unit_render(buf, buf, 4);
+  return s_fx.getParam(satfx::kSatDrive) == 99;
+}
+// Actual factory presets, coherent tones, touch enabled, spectral energy and quiet tail.
+static bool factorySpectralMatrixTest() {
+  constexpr int N = 2048;
+  bool ok = true;
+  for (int scene=0; scene<20; ++scene) {
+    auto desc=makeDesc(); if(unit_init(&desc)!=k_unit_err_none) return false;
+    unit_set_param_value(satfx::kScene,scene);
+    unit_touch_event(0,k_unit_touch_phase_began,700,600);
+    std::vector<float> in(2*N), out(2*N);
+    for(int i=0;i<N;++i) in[2*i]=in[2*i+1]=.35f*std::sin(2.f*satfx::kPi*37*i/N);
+    for(int b=0;b<32;++b) unit_render(in.data(),out.data(),N);
+    double total=0, re=0, im=0;
+    for(int i=0;i<N;++i) {
+      double x=out[2*i]; if(!std::isfinite(x)||std::fabs(x)>1.00001||out[2*i]!=out[2*i+1]) return false;
+      total+=x*x; re+=x*std::cos(2.*satfx::kPi*37*i/N); im+=x*std::sin(2.*satfx::kPi*37*i/N);
+    }
+    double fundamental=2*(re*re+im*im)/N;
+    std::fill(in.begin(),in.end(),0.f);
+    unit_touch_event(0,k_unit_touch_phase_ended,700,600);
+    for(int b=0;b<96;++b) unit_render(in.data(),out.data(),N);
+    double tail=0; for(float x:out) {if(!std::isfinite(x)) return false; tail+=x*x;}
+    std::printf("  %s RMS %.6f residual %.6f tail RMS %.8f\n",kScenes[scene].name,std::sqrt(total/N),std::sqrt(std::max(0.,total-fundamental)/N),std::sqrt(tail/(2*N)));
+    ok=ok && total/N>1e-8 && tail/(2*N)<1e-6;
+  }
+  return ok;
+}
+// Coherent frequency sweep and stepped amplitude response on real presets.
+static bool factorySweepDynamicsTest() {
+  constexpr int N=1024;
+  std::vector<float> in(2*N),out(2*N);
+  for(int scene=0;scene<20;++scene) {
+    auto desc=makeDesc(); if(unit_init(&desc)!=k_unit_err_none) return false;
+    unit_set_param_value(satfx::kScene,scene);
+    unit_touch_event(0,k_unit_touch_phase_began,700,600);
+    for(int bin : {3,19,107,307,431}) {
+      for(float amp : {.001f,.1f,.8f,0.f}) {
+        for(int i=0;i<N;++i) in[2*i]=in[2*i+1]=amp*std::sin(2.f*satfx::kPi*bin*i/N);
+        double first=0,last=0,peak=0,re=0,im=0;
+        for(int b=0;b<48;++b) {
+          unit_render(in.data(),out.data(),N);
+          double power=0;
+          for(int i=0;i<N;++i) {
+            double x=out[2*i];
+            if(!std::isfinite(x)||std::fabs(x)>1.00001||x!=out[2*i+1]) return false;
+            power+=x*x; peak=std::max(peak,std::fabs(x));
+            if(b==47) {re+=x*std::cos(2.*satfx::kPi*bin*i/N); im+=x*std::sin(2.*satfx::kPi*bin*i/N);}
+          }
+          if(b==0) first=power/N;
+          if(b==47) last=power/N;
+        }
+        double residual=std::sqrt(std::max(0.,last-2*(re*re+im*im)/(N*N)));
+        std::printf("  sweep %s %.2fHz amp %.3f first %.7f last %.7f peak %.7f residual %.7f\n",kScenes[scene].name,48000.*bin/N,amp,std::sqrt(first),std::sqrt(last),peak,residual);
+        if(amp==0.f && last>1e-6) return false;
+      }
+    }
+  }
+  return true;
+}
+// Full coherent FFT: separate unaliased harmonic bins from other energy.
+// Folded harmonics can overlap other bins; residual is not pure aliasing.
+static bool fftMatrixTest() {
+  constexpr unsigned N=2048;
+  std::vector<float> in(2*N),out(2*N);
+  std::vector<std::complex<double>> a(N);
+  for(int scene=0;scene<20;++scene) for(unsigned bin : {37U,211U,613U}) {
+    auto d=makeDesc(); if(unit_init(&d)!=k_unit_err_none)return false;
+    unit_set_param_value(satfx::kScene,scene); unit_touch_event(0,k_unit_touch_phase_began,700,600);
+    for(unsigned i=0;i<N;++i)in[2*i]=in[2*i+1]=.35f*std::sin(2.*satfx::kPi*bin*i/N);
+    for(int b=0;b<32;++b)unit_render(in.data(),out.data(),N);
+    double time=0; for(unsigned i=0;i<N;++i){a[i]=out[2*i];time+=std::norm(a[i]);}
+    for(unsigned i=1,j=0;i<N;++i){unsigned bit=N>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;if(i<j)std::swap(a[i],a[j]);}
+    for(unsigned len=2;len<=N;len*=2)for(unsigned i=0;i<N;i+=len)for(unsigned j=0;j<len/2;++j){auto u=a[i+j],v=a[i+j+len/2]*std::polar(1.,-2.*std::acos(-1.)*j/len);a[i+j]=u+v;a[i+j+len/2]=u-v;}
+    double total=0,harm=0,other=0;
+    for(unsigned k=0;k<N;++k){double e=std::norm(a[k])/N;total+=e;unsigned f=std::min(k,N-k);if(f && f%bin==0)harm+=e;else if(f)other+=e;}
+    if(!std::isfinite(total)||std::fabs(total-time)>1e-8*std::max(1.,time)||total<=0)return false;
+    std::printf("  FFT %s bin %u harmonic RMS %.8f other RMS %.8f\n",kScenes[scene].name,bin,std::sqrt(harm/N),std::sqrt(other/N));
+  }
+  return true;
+}
 int main() {
   const struct {
     const char* name;
     bool (*run)();
   } tests[] = {
+    {"Full FFT factory matrix and Parseval", fftMatrixTest},
+    {"Factory frequency and dynamics sweep", factorySweepDynamicsTest},
+    {"Factory preset spectral and silence matrix", factorySpectralMatrixTest},
+    {"Touch lifecycle and orphan move", lifecycleTest},
+    {"Lock-free seqlock contention & reset retention", seqlockContentionAndResetRetentionTest},
     {"Unit header packed ABI (376 B) and defaults", headerAbiAndValuesTest},
     {"Unit init and all 20 presets", initAndPresetsTest},
     {"Edited asterisk const table", editedIndicatorTest},
