@@ -17,21 +17,27 @@ Developer ID: `DD72` (`0x44443732U`, four ASCII characters).
 | # | Name | Type | Range | Role |
 |---|------|------|-------|------|
 | 0 | **PRESETS** | strings | 0–19 | Preset name (with `*` when modified) |
-| 1 | DRIVE | % | 0–100 | Saturation drive |
+| 1 | DRIVE | % | 0–100 | Saturation drive (mapped to FX DEPTH slider, linear) |
 | 2 | TYPE | strings | 0–2 | TUBE / TAPE / TRANS |
-| 3 | DIST | % | 0–100 | Distortion drive (mapped to Pad Y, exp) |
-| 4 | TONE | % | 0–100 | Distortion tone 500 Hz–16 kHz (mapped to Pad X, linear) |
+| 3 | DIST | % | 0–100 | Distortion drive |
+| 4 | TONE | % | 0–100 | Distortion tone 500 Hz–16 kHz |
 | 5 | COMP | % | 0–100 | Parallel compression amount (also raises ratio) |
 | 6 | MIX | % | 0–100 | Parallel compression mix |
-| 7 | RATE | % | 0–100 | Sample-rate reduction (mapped to FX DEPTH slider, exp) |
+| 7 | RATE | % | 0–100 | Sample-rate reduction |
 
 Bit depth is set by the preset and is not a separate parameter.
+
+## Insert / Bus Routing on NTS-3
+
+`CRADOSSE` is configured by default as an **Insert / Master Bus colorizer**:
+- **Touchpad X and Y are unassigned by default** (`none`), and raw touchpad events (`unit_touch_event`) are ignored (no hidden XY morph, no accidental double-tap scene switch) so you can freely play other FX slots on the pad while `CRADOSSE` stays locked on your bus.
+- **FX DEPTH slider** controls **DRIVE** (`0–100`, linear) to dial overall analog saturation warmth on the fly.
+- **Recommended slot placement:** `FX4` (master bus / resampler glue) or `FX1` (source preamp / tone shaper), always in **series** (avoid pure parallel routing with un-delayed dry due to the ~2-sample 2× oversampling FIR latency).
 
 ## How to use presets
 
 - Turn the **PRESETS** parameter knob to choose a preset (0 to 19).
-- Or **double-tap** the pad (two quick taps < 125 ms within ~300 ms) to cycle to the next preset. Rhythmic performance and held touches do not falsely trigger preset changes.
-- You can still tweak any parameter after loading a preset. The preset name will indicate `NAME*`. The next preset change overwrites them.
+- You can still tweak any parameter after loading a preset (or manually assign X/Y on the NTS-3 if desired). The preset name will indicate `NAME*`. The next preset change overwrites them.
 
 ## Presets (20)
 

@@ -26,12 +26,17 @@ static bool headerAbiAndValuesTest() {
   if (unit_header.common.num_params != 8U) return false;
   if (std::strcmp(unit_header.common.name, "CRADOSSE") != 0) return false;
   if (unit_header.common.params[0].max != 19) return false;
-  return unit_header.default_mappings[1].assign == k_genericfx_param_assign_none &&
+  return unit_header.default_mappings[0].assign == k_genericfx_param_assign_none &&
+         unit_header.default_mappings[1].assign == k_genericfx_param_assign_depth &&
+         unit_header.default_mappings[1].curve == k_genericfx_curve_linear &&
          unit_header.default_mappings[1].value == 22 &&
-         unit_header.default_mappings[3].assign == k_genericfx_param_assign_y &&
-         unit_header.default_mappings[4].assign == k_genericfx_param_assign_x &&
+         unit_header.default_mappings[2].assign == k_genericfx_param_assign_none &&
+         unit_header.default_mappings[3].assign == k_genericfx_param_assign_none &&
+         unit_header.default_mappings[4].assign == k_genericfx_param_assign_none &&
          unit_header.default_mappings[4].value == 68 &&
-         unit_header.default_mappings[7].assign == k_genericfx_param_assign_depth;
+         unit_header.default_mappings[5].assign == k_genericfx_param_assign_none &&
+         unit_header.default_mappings[6].assign == k_genericfx_param_assign_none &&
+         unit_header.default_mappings[7].assign == k_genericfx_param_assign_none;
 }
 
 static bool initAndPresetsTest() {
@@ -74,57 +79,35 @@ static bool editedIndicatorTest() {
   return std::strcmp(unit_get_param_str_value(satfx::kScene, 10), "SP1200") == 0;
 }
 
-static bool doubleTapQualifiedTest() {
+static bool insertTouchImmunityTest() {
   auto desc = makeDesc();
   if (unit_init(&desc) != k_unit_err_none) return false;
-  std::vector<float> buf(1024 * 2, 0.f);
+  unit_set_param_value(satfx::kScene, 2);  // TAPE
+  constexpr int N = 256;
+  std::vector<float> in(2 * N), outRef(2 * N), outTouch(2 * N);
+  for (int i = 0; i < N; ++i) {
+    in[2 * i] = 0.35f * std::sin(2.f * satfx::kPi * 220.f * i / 48000.f);
+    in[2 * i + 1] = 0.30f * std::cos(2.f * satfx::kPi * 330.f * i / 48000.f);
+  }
+  unit_render(in.data(), outRef.data(), N);
 
-  // 1. Orphan ended right after init must NOT prime a phantom tap
-  unit_touch_event(0, k_unit_touch_phase_ended, 500, 500);
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_began, 500, 500);
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_ended, 500, 500);
-  if (unit_get_param_value(satfx::kScene) != 0) return false;
-
-  // Reset tap state via pause > 300 ms
-  for (int b = 0; b < 20; ++b) unit_render(buf.data(), buf.data(), 1024);
-
-  // 2. Two fast swipes ending at the exact same corner must NOT switch preset
-  unit_touch_event(0, k_unit_touch_phase_began, 100, 100);
-  unit_touch_event(0, k_unit_touch_phase_moved, 500, 500);
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_ended, 900, 900);
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_began, 120, 120);
-  unit_touch_event(0, k_unit_touch_phase_moved, 550, 550);
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_ended, 900, 900);
-  if (unit_get_param_value(satfx::kScene) != 0) return false;
-
-  // 3. Far-apart stationary taps must NOT switch preset
-  unit_touch_event(0, k_unit_touch_phase_began, 100, 100);
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_ended, 100, 100);
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_began, 900, 900);
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_ended, 900, 900);
-  if (unit_get_param_value(satfx::kScene) != 0) return false;
-
-  // 4. Nearby quick stationary double-tap MUST advance preset 0 -> 1
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_began, 910, 895);
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_ended, 915, 900);
-  if (unit_get_param_value(satfx::kScene) != 1) return false;
-
-  // 5. Immediate 3rd tap must NOT cascade 1 -> 2
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_began, 910, 895);
-  unit_render(buf.data(), buf.data(), 1024);
-  unit_touch_event(0, k_unit_touch_phase_ended, 910, 895);
-  return unit_get_param_value(satfx::kScene) == 1;
+  // Re-init identical state, hammer touchpad (double-tap, swipe, hold, cancel)
+  if (unit_init(&desc) != k_unit_err_none) return false;
+  unit_set_param_value(satfx::kScene, 2);
+  unit_touch_event(0, k_unit_touch_phase_began, 900, 950);
+  unit_touch_event(0, k_unit_touch_phase_moved, 950, 1000);
+  unit_touch_event(0, k_unit_touch_phase_ended, 950, 1000);
+  unit_touch_event(0, k_unit_touch_phase_began, 950, 1000);
+  unit_touch_event(0, k_unit_touch_phase_ended, 950, 1000);
+  unit_touch_event(0, k_unit_touch_phase_began, 1023, 1023);
+  if (unit_get_param_value(satfx::kScene) != 2) return false;
+  unit_render(in.data(), outTouch.data(), N);
+  if (s_fx.isTouchActive()) return false;
+  unit_touch_event(0, k_unit_touch_phase_cancelled, 1023, 1023);
+  for (int i = 0; i < 2 * N; ++i) {
+    if (outRef[i] != outTouch[i]) return false;
+  }
+  return unit_get_param_value(satfx::kScene) == 2;
 }
 
 static bool tempoQ1616Test() {
@@ -142,15 +125,16 @@ static bool tempoQ1616Test() {
 static bool lifecycleTest() {
   auto desc = makeDesc();
   if (unit_init(&desc) != k_unit_err_none) return false;
-  float buf[2] = {};
-  unit_touch_event(0, k_unit_touch_phase_moved, 500, 500);
-  unit_render(buf, buf, 1);
-  if (s_fx.isTouchActive()) return false;
+  float buf[2] = {0.25f, -0.25f};
   unit_touch_event(0, k_unit_touch_phase_began, 500, 500);
   unit_render(buf, buf, 1);
-  if (!s_fx.isTouchActive()) return false;
-  unit_suspend(); unit_resume(); unit_render(buf, buf, 1);
-  return !s_fx.isTouchActive();
+  if (s_fx.isTouchActive()) return false;
+  unit_suspend();
+  unit_resume();
+  unit_render(buf, buf, 1);
+  unit_teardown();
+  unit_render(buf, buf, 1);
+  return !s_fx.isTouchActive() && satfx::isFinitef(buf[0]) && satfx::isFinitef(buf[1]);
 }
 
 static bool seqlockContentionAndResetRetentionTest() {
@@ -160,16 +144,12 @@ static bool seqlockContentionAndResetRetentionTest() {
   unit_render(buf, buf, 4);
 
   // Simulate an interrupted control write (odd s_seq) + concurrent unit_reset
-  unit_touch_event(0, k_unit_touch_phase_began, 600, 700);
-  unit_render(buf, buf, 4);
-  if (!s_fx.isTouchActive()) return false;
-
   s_seq.fetch_add(1U, std::memory_order_acq_rel);  // odd: writer preempted mid-update
   s_ctrl.params[satfx::kSatDrive] = 99;
   s_pendingReset.store(true, std::memory_order_release);
   // Audio callback must NOT spin, must NOT apply torn params[kSatDrive]=99, and MUST honor reset
   unit_render(buf, buf, 4);
-  if (s_fx.getParam(satfx::kSatDrive) == 99 || s_fx.isTouchActive()) {
+  if (s_fx.getParam(satfx::kSatDrive) == 99 || s_pendingReset.load(std::memory_order_acquire)) {
     s_seq.fetch_add(1U, std::memory_order_release);
     return false;
   }
@@ -265,12 +245,12 @@ int main() {
     {"Full FFT factory matrix and Parseval", fftMatrixTest},
     {"Factory frequency and dynamics sweep", factorySweepDynamicsTest},
     {"Factory preset spectral and silence matrix", factorySpectralMatrixTest},
-    {"Touch lifecycle and orphan move", lifecycleTest},
+    {"Insert lifecycle (suspend, resume, teardown)", lifecycleTest},
     {"Lock-free seqlock contention & reset retention", seqlockContentionAndResetRetentionTest},
-    {"Unit header packed ABI (376 B) and defaults", headerAbiAndValuesTest},
+    {"Unit header packed ABI (376 B) and Insert defaults", headerAbiAndValuesTest},
     {"Unit init and all 20 presets", initAndPresetsTest},
     {"Edited asterisk const table", editedIndicatorTest},
-    {"Qualified double-tap (anti-swipe, anti-orphan, no 3rd cascade)", doubleTapQualifiedTest},
+    {"Insert mode touchpad immunity (no double-tap, bit-exact audio)", insertTouchImmunityTest},
     {"Q16.16 tempo decoding and reset retention", tempoQ1616Test},
   };
   bool passed = true;

@@ -3,8 +3,9 @@
  *  SPDX-License-Identifier: GPL-3.0-or-later
  *
  *  Squelette : colle SDK <-> fx.h. Toute la DSP est dans fx.h.
- *  Publication sans attente active (seqlock + reset atomique dédié, copie
- *  bornée dans unit_render avant application DSP) + double-tap qualifié.
+ *  Mode Insert / Bus fixe : publication sans attente active (seqlock + reset
+ *  atomique dédié, copie bornée dans unit_render avant application DSP), et
+ *  immunité totale aux événements bruts du touchpad (unit_touch_event no-op).
  */
 
 #include "unit_genericfx.h"
@@ -13,17 +14,9 @@
 
 namespace {
 
-constexpr uint32_t kQuickTapMaxSamples = 6000U;   // < 125 ms à 48 kHz
-constexpr uint32_t kDoubleTapWindow = 14400U;     // < 300 ms à 48 kHz
-constexpr uint32_t kTapMaxDrift = 100U;           // excursion max pendant un tap (~10% du pad)
-constexpr uint32_t kDoubleTapMaxDist = 180U;      // distance max entre les 2 taps (~17.5% du pad)
-
 struct ControlSnapshot {
   int32_t params[satfx::kNumParams];
   float tempo;
-  float x;
-  float y;
-  bool active;
 };
 
 satfx::Fx s_fx;
@@ -34,7 +27,7 @@ satfx::Fx s_fx;
 // active, et s_pendingReset garantit qu'aucun reset n'est jamais perdu.
 std::atomic<uint32_t> s_seq{0U};
 uint32_t s_appliedSeq = 0U;
-ControlSnapshot s_ctrl = {{0, 22, 0, 0, 68, 15, 41, 0}, 0.f, 0.f, 0.f, false};
+ControlSnapshot s_ctrl = {{0, 22, 0, 0, 68, 15, 41, 0}, 0.f};
 std::atomic<int32_t> s_uiParams[satfx::kNumParams];
 std::atomic<int> s_uiScene{0};
 std::atomic<bool> s_uiEdited{false};
@@ -44,23 +37,6 @@ struct SeqWriteGuard {
   SeqWriteGuard() { s_seq.fetch_add(1U, std::memory_order_acq_rel); }
   ~SeqWriteGuard() { s_seq.fetch_add(1U, std::memory_order_release); }
 };
-
-float s_invMaxX = 1.f / 1023.f;
-float s_invMaxY = 1.f / 1023.f;
-uint32_t s_touchBeganTick = 0;
-uint32_t s_touchBeganX = 0;
-uint32_t s_touchBeganY = 0;
-bool s_touchDown = false;
-bool s_touchMovedTooFar = false;
-uint32_t s_lastTouchEndTick = 0;
-uint32_t s_lastTapX = 0;
-uint32_t s_lastTapY = 0;
-bool s_hasPrevTap = false;
-std::atomic<uint32_t> s_tick{0U};
-
-uint32_t absDiffU32(uint32_t a, uint32_t b) {
-  return a >= b ? (a - b) : (b - a);
-}
 
 // 20 presets, 5 banques de 4. Colonnes : DRIVE TYPE DIST TONE COMP MIX RATE
 struct Scene { const char* name; const char* edited; int32_t values[7]; int32_t bits; };
@@ -103,22 +79,7 @@ void applySceneLocked(int scene) {
   s_uiEdited.store(false, std::memory_order_release);
 }
 
-void publishTouchLocked(bool active, float x, float y) {
-  s_ctrl.active = active;
-  s_ctrl.x = x;
-  s_ctrl.y = y;
-}
-
 void requestResetInternal() {
-  {
-    SeqWriteGuard guard;
-    publishTouchLocked(false, 0.f, 0.f);
-  }
-  s_touchBeganTick = 0;
-  s_touchDown = false;
-  s_touchMovedTooFar = false;
-  s_lastTouchEndTick = 0;
-  s_hasPrevTap = false;
   s_pendingReset.store(true, std::memory_order_release);
 }
 
@@ -131,38 +92,15 @@ __unit_callback int8_t unit_init(const unit_runtime_desc_t *desc) {
   if (desc->samplerate != 48000) return k_unit_err_samplerate;
   if (desc->input_channels != 2 || desc->output_channels != 2) return k_unit_err_geometry;
 
-  uint32_t touchW = 1024U;
-  uint32_t touchH = 1024U;
-  if (desc->hooks.runtime_context) {
-    const auto *ctx = reinterpret_cast<const unit_runtime_genericfx_context_t *>(desc->hooks.runtime_context);
-    if (ctx->touch_area_width > 1U) touchW = ctx->touch_area_width;
-    if (ctx->touch_area_height > 1U) touchH = ctx->touch_area_height;
-  }
-  s_invMaxX = 1.f / static_cast<float>(touchW - 1U);
-  s_invMaxY = 1.f / static_cast<float>(touchH - 1U);
-
   s_fx.init(48000.f);
   s_seq.store(0U, std::memory_order_relaxed);
   s_appliedSeq = 0U;
   s_ctrl.tempo = 0.f;
-  s_ctrl.x = 0.f;
-  s_ctrl.y = 0.f;
-  s_ctrl.active = false;
   {
     SeqWriteGuard guard;
     applySceneLocked(0);
   }
   s_pendingReset.store(false, std::memory_order_relaxed);
-  s_tick.store(0U, std::memory_order_relaxed);
-  s_touchBeganTick = 0;
-  s_touchBeganX = 0;
-  s_touchBeganY = 0;
-  s_touchDown = false;
-  s_touchMovedTooFar = false;
-  s_lastTouchEndTick = 0;
-  s_lastTapX = 0;
-  s_lastTapY = 0;
-  s_hasPrevTap = false;
   return k_unit_err_none;
 }
 
@@ -183,8 +121,6 @@ __unit_callback void unit_suspend() {
 }
 
 __unit_callback void unit_render(const float *in, float *out, uint32_t frames) {
-  s_tick.fetch_add(frames, std::memory_order_relaxed);   // base de temps 48 kHz
-
   // Section critique O(1) bornée : copie du POD sans appel DSP sous verrou
   ControlSnapshot snap{};
   bool hasSnap = false;
@@ -204,7 +140,6 @@ __unit_callback void unit_render(const float *in, float *out, uint32_t frames) {
     const int scene = satfx::clampi(snap.params[0], 0, 19);
     s_fx.applyPreset(scene, snap.params + 1, kScenes[scene].bits);
     s_fx.setTempo(snap.tempo);
-    s_fx.setTouchActive(snap.active, snap.x, snap.y);
   }
   if (doReset) {
     s_fx.clearTouch();
@@ -262,55 +197,12 @@ __unit_callback void unit_set_tempo(uint32_t tempo) {
 
 __unit_callback void unit_tempo_4ppqn_tick(uint32_t counter) { (void)counter; }
 
+// Mode Insert / Bus fixe : l'unité ignore volontairement les événements bruts
+// du touchpad (pas de XY morph caché, pas de double-tap accidentel) afin de
+// rester 100 % stable pendant que le joueur contrôle d'autres slots FX au pad.
 __unit_callback void unit_touch_event(uint8_t id, uint8_t phase, uint32_t x, uint32_t y) {
-  if (id != 0) return;
-  const float xn = satfx::clampf(static_cast<float>(x) * s_invMaxX, 0.f, 1.f);
-  const float yn = satfx::clampf(static_cast<float>(y) * s_invMaxY, 0.f, 1.f);
-  x = static_cast<uint32_t>(xn * 1023.f + 0.5f);
-  y = static_cast<uint32_t>(yn * 1023.f + 0.5f);
-  const uint32_t now = s_tick.load(std::memory_order_relaxed);
-  SeqWriteGuard guard;
-  if (phase == k_unit_touch_phase_began) {
-    s_touchBeganTick = now;
-    s_touchBeganX = x;
-    s_touchBeganY = y;
-    s_touchDown = true;
-    s_touchMovedTooFar = false;
-    publishTouchLocked(true, xn, yn);
-  } else if (phase == k_unit_touch_phase_ended) {
-    const bool validTap = s_touchDown &&
-                          !s_touchMovedTooFar &&
-                          ((now - s_touchBeganTick) < kQuickTapMaxSamples) &&
-                          (absDiffU32(x, s_touchBeganX) <= kTapMaxDrift) &&
-                          (absDiffU32(y, s_touchBeganY) <= kTapMaxDrift);
-    s_touchDown = false;
-    const bool isNearPrev = s_hasPrevTap &&
-                            absDiffU32(x, s_lastTapX) <= kDoubleTapMaxDist &&
-                            absDiffU32(y, s_lastTapY) <= kDoubleTapMaxDist;
-    if (validTap && isNearPrev && (now - s_lastTouchEndTick) < kDoubleTapWindow) {
-      const int nextScene = (s_uiScene.load(std::memory_order_relaxed) + 1) % 20;
-      applySceneLocked(nextScene);
-      s_hasPrevTap = false;  // Empêche le déclenchement en cascade sur 3e tap
-    } else if (validTap) {
-      s_lastTouchEndTick = now;
-      s_lastTapX = x;
-      s_lastTapY = y;
-      s_hasPrevTap = true;
-    } else {
-      s_hasPrevTap = false;
-    }
-    publishTouchLocked(false, xn, yn);
-  } else if (phase == k_unit_touch_phase_cancelled) {
-    s_touchDown = false;
-    s_touchMovedTooFar = false;
-    s_hasPrevTap = false;
-    publishTouchLocked(false, xn, yn);
-  } else {  // moved / stationary
-    if (!s_touchDown) return;
-    if (absDiffU32(x, s_touchBeganX) > kTapMaxDrift ||
-        absDiffU32(y, s_touchBeganY) > kTapMaxDrift) {
-      s_touchMovedTooFar = true;
-    }
-    publishTouchLocked(true, xn, yn);
-  }
+  (void)id;
+  (void)phase;
+  (void)x;
+  (void)y;
 }
