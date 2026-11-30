@@ -8,7 +8,7 @@ Native tests are not firmware certification. Record SDK commit (`git rev-parse H
 - **Target / FPU:** `STM32H725xE` (`-mcpu=cortex-m7 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16 -Os -fno-math-errno`)
 - **Sections (`cradosse.elf`):** `text = 27,008 B`, `data = 2,064 B`, `bss = 88 B` (`dec = 29,160 B`)
 - **Stripped unit size (`cradosse.nts3unit`):** `30,328` bytes (`.rel.plt` = 10 entries, zero C++ helper PLT calls, zero audio-loop `powf`/`sinf`/`floorf`/`finitef`, hardware `vsqrt.f32`)
-- **Clean build #1 SHA-256:** `AC5F1B59DBF8703EFA2F3E672A8EBE4E4B54A05626E57DB05116227F0CF20C7B`
-- **Clean build #2 SHA-256:** `AC5F1B59DBF8703EFA2F3E672A8EBE4E4B54A05626E57DB05116227F0CF20C7B` (bit-for-bit reproducible)
+- **Clean build #1 SHA-256:** `09C6BCAC35CD0D18D80CF21E1E4F7C3FF8172AE23DA48C74A2A61030D3A568E7`
+- **Clean build #2 SHA-256:** `09C6BCAC35CD0D18D80CF21E1E4F7C3FF8172AE23DA48C74A2A61030D3A568E7` (bit-for-bit reproducible)
 
 On device: install using Sound Librarian; exercise all 20 scenes, XY, rapid BITS/RATE changes, bypass, silence, reset, tempo and repeated loading. Check stereo, clicks, dropout and worst-case callback duration against frames/sample-rate deadline (including transitions). Capture impulse, sweeps and two-tone signals; compare with native fingerprints and independent references. Record vintage reference provenance and match levels before listening. Check denormal/silence CPU. Release only after RT-01/02/03 and QA-03 pass; report remaining sonic limitations separately.

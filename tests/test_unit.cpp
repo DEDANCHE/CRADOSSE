@@ -26,8 +26,12 @@ static bool headerAbiAndValuesTest() {
   if (unit_header.common.num_params != 8U) return false;
   if (std::strcmp(unit_header.common.name, "CRADOSSE") != 0) return false;
   if (unit_header.common.params[0].max != 19) return false;
-  return unit_header.default_mappings[1].value == 22 &&
-         unit_header.default_mappings[4].value == 68;
+  return unit_header.default_mappings[1].assign == k_genericfx_param_assign_none &&
+         unit_header.default_mappings[1].value == 22 &&
+         unit_header.default_mappings[3].assign == k_genericfx_param_assign_y &&
+         unit_header.default_mappings[4].assign == k_genericfx_param_assign_x &&
+         unit_header.default_mappings[4].value == 68 &&
+         unit_header.default_mappings[7].assign == k_genericfx_param_assign_depth;
 }
 
 static bool initAndPresetsTest() {

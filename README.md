@@ -17,13 +17,13 @@ Developer ID: `DD72` (`0x44443732U`, four ASCII characters).
 | # | Name | Type | Range | Role |
 |---|------|------|-------|------|
 | 0 | **PRESETS** | strings | 0–19 | Preset name (with `*` when modified) |
-| 1 | DRIVE | % | 0–100 | Saturation drive (mapped to Pad Y) |
+| 1 | DRIVE | % | 0–100 | Saturation drive |
 | 2 | TYPE | strings | 0–2 | TUBE / TAPE / TRANS |
-| 3 | DIST | % | 0–100 | Distortion drive (mapped to FX DEPTH slider) |
-| 4 | TONE | % | 0–100 | Distortion tone (500 Hz to 16 kHz) |
+| 3 | DIST | % | 0–100 | Distortion drive (mapped to Pad Y, exp) |
+| 4 | TONE | % | 0–100 | Distortion tone 500 Hz–16 kHz (mapped to Pad X, linear) |
 | 5 | COMP | % | 0–100 | Parallel compression amount (also raises ratio) |
 | 6 | MIX | % | 0–100 | Parallel compression mix |
-| 7 | RATE | % | 0–100 | Sample-rate reduction (mapped to Pad X) |
+| 7 | RATE | % | 0–100 | Sample-rate reduction (mapped to FX DEPTH slider, exp) |
 
 Bit depth is set by the preset and is not a separate parameter.
 
