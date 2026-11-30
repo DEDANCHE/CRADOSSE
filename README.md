@@ -1,4 +1,4 @@
-# CRADOSSE v1.24.0 — NTS-3 genericfx
+# CRADOSSE v1.25.0 — NTS-3 genericfx
 
 [English](#english) · [Français](#français)
 
@@ -12,7 +12,7 @@ The installable file is `cradosse.nts3unit` (user effect unit, not device firmwa
 
 ### Version
 
-**v1.24.0** (`0x00011800U`)
+**v1.25.0** (`0x00011900U`)
 
 Developer ID: `DD72` (`0x44443732U`, four ASCII characters).
 
@@ -147,7 +147,7 @@ Le fichier installable est `cradosse.nts3unit` (unité d'effet utilisateur, pas 
 
 ### Version
 
-**v1.24.0** (`0x00011800U`)
+**v1.25.0** (`0x00011900U`)
 
 Developer ID : `DD72` (`0x44443732U`, quatre caractères ASCII).
 
