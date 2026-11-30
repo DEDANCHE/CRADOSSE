@@ -26,9 +26,11 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define CRADOSSE_ALWAYS_INLINE inline __attribute__((always_inline))
+#define CRADOSSE_NOINLINE __attribute__((noinline))
 #define CRADOSSE_HIDDEN __attribute__((visibility("hidden")))
 #else
 #define CRADOSSE_ALWAYS_INLINE inline
+#define CRADOSSE_NOINLINE
 #define CRADOSSE_HIDDEN
 #endif
 
@@ -50,22 +52,6 @@ enum SatType : int32_t { kTube = 0, kTape = 1, kTransistor = 2 };
 
 static constexpr int32_t kParamMin[kNumParams] = {0, 0, 0, 0, 0, 0, 0, 0};
 static constexpr int32_t kParamMax[kNumParams] = {19, 100, 2, 100, 100, 100, 100, 100};
-
-// Nominal vintage rates; creative filter targets, not measured hardware models.
-struct VintageProfile { float hz; float anchor; float bandwidth; };
-static CRADOSSE_ALWAYS_INLINE VintageProfile vintageProfile(int32_t scene) {
-  switch (scene) {
-    case 8: return {40000.f, .32f, .42f};
-    case 9: return {48000.f, .44f, .38f};
-    case 10: return {26040.f, .58f, .40f};
-    case 11: return {30000.f, .52f, .32f};
-    default: return {0.f, 0.f, 0.f};
-  }
-}
-static CRADOSSE_ALWAYS_INLINE float vintageRate(VintageProfile p, float r, float fs) {
-  const float hz = p.hz * std::exp((p.anchor - r) * (4.f * 0.69314718f));
-  return hz < fs ? hz : fs;
-}
 
 static constexpr float kPi = 3.14159265f;
 static constexpr float kTubeBias = 0.4f;
@@ -100,7 +86,7 @@ static CRADOSSE_ALWAYS_INLINE float fastSin2Pi(float phase01) {
   return y * (0.775f + 0.225f * ay);
 }
 
-// Fast IEEE-754 log2/exp2/pow for compressor gain reduction (zero PLT powf in audio loop)
+// Fast IEEE-754 log2/exp2/exp/pow (zero libm powf/expf/scalbnf in binary)
 static CRADOSSE_ALWAYS_INLINE float fastLog2f(float x) {
   uint32_t bits = 0;
   std::memcpy(&bits, &x, sizeof(bits));
@@ -126,11 +112,35 @@ static CRADOSSE_ALWAYS_INLINE float fastExp2f(float y) {
   return p * scale;
 }
 
+static CRADOSSE_NOINLINE float fastExpCold(float x) {
+  return fastExp2f(x * 1.44269504f);
+}
+
+static CRADOSSE_NOINLINE float fastExp2Cold(float y) {
+  return fastExp2f(y);
+}
+
 static CRADOSSE_ALWAYS_INLINE float fastPowf(float base, float exp) {
   return fastExp2f(exp * fastLog2f(base));
 }
 
-static CRADOSSE_ALWAYS_INLINE float zapDenormal(float x) {
+// Nominal vintage rates; creative filter targets, not measured hardware models.
+struct VintageProfile { float hz; float anchor; float bandwidth; };
+static CRADOSSE_ALWAYS_INLINE VintageProfile vintageProfile(int32_t scene) {
+  switch (scene) {
+    case 8: return {40000.f, .32f, .42f};
+    case 9: return {48000.f, .44f, .38f};
+    case 10: return {26040.f, .58f, .40f};
+    case 11: return {30000.f, .52f, .32f};
+    default: return {0.f, 0.f, 0.f};
+  }
+}
+static CRADOSSE_ALWAYS_INLINE float vintageRate(VintageProfile p, float r, float fs) {
+  const float hz = p.hz * fastExp2Cold((p.anchor - r) * 4.f);
+  return hz < fs ? hz : fs;
+}
+
+static CRADOSSE_NOINLINE float zapDenormal(float x) {
   return (x > -1e-20f && x < 1e-20f) ? 0.f : x;
 }
 
@@ -208,37 +218,39 @@ class CRADOSSE_HIDDEN Fx {
 
   void init(float fs) {
     fs_ = isFinitef(fs) && fs > 1000.f && fs <= 384000.f ? fs : 48000.f;
-    agA_ = 1.f - std::exp(-1.f / (0.35f * fs_));              // AGC power ~350 ms
-    agGainA_ = 1.f - std::exp(-1.f / (0.180f * fs_));         // AGC gain ~180 ms
+    agA_ = 1.f - fastExpCold(-1.f / (0.35f * fs_));              // AGC power ~350 ms
+    agGainA_ = 1.f - fastExpCold(-1.f / (0.180f * fs_));         // AGC gain ~180 ms
     xfStep_ = 1.f / (0.015f * fs_);
-    filterSmoothA_ = 1.f - std::exp(-1.f / (0.005f * fs_));
-    stageFadeA_ = 1.f - std::exp(-1.f / (0.008f * fs_));      // ~8 ms stage crossfade
+    filterSmoothA_ = 1.f - fastExpCold(-1.f / (0.005f * fs_));
+    stageFadeA_ = 1.f - fastExpCold(-1.f / (0.008f * fs_));      // ~8 ms stage crossfade
     dcR_ = 1.f - (2.f * kPi * 10.f / fs_);
     dcOutR_ = 1.f - (2.f * kPi * 5.f / fs_);                   // DC block de sortie ~5 Hz
-    atk_ = 1.f - std::exp(-1.f / (0.003f * fs_));             // ~3 ms
-    rel_ = 1.f - std::exp(-1.f / (0.080f * fs_));             // ~80 ms
-    compGainSmoothA_ = 1.f - std::exp(-1.f / (0.001f * fs_)); // ~1 ms anti-zipper gain
-    scHpR_ = std::exp(-2.f * kPi * 150.f / fs_);              // ~150 Hz sidechain HPF
-    rmsA_ = 1.f - std::exp(-1.f / (0.010f * fs_));            // ~10 ms RMS detector
+    atk_ = 1.f - fastExpCold(-1.f / (0.003f * fs_));             // ~3 ms
+    rel_ = 1.f - fastExpCold(-1.f / (0.080f * fs_));             // ~80 ms
+    compGainSmoothA_ = 1.f - fastExpCold(-1.f / (0.001f * fs_)); // ~1 ms anti-zipper gain
+    scHpR_ = fastExpCold(-2.f * kPi * 150.f / fs_);              // ~150 Hz sidechain HPF
+    rmsA_ = 1.f - fastExpCold(-1.f / (0.010f * fs_));            // ~10 ms RMS detector
 
     // pré/de-emphasis ~3 kHz shelf léger
-    preA_ = 1.f - std::exp(-2.f * kPi * 3000.f / fs_);
+    preA_ = 1.f - fastExpCold(-2.f * kPi * 3000.f / fs_);
     // HP de clarté post-dist ~80 Hz
-    hpA_ = std::exp(-2.f * kPi * 80.f / fs_);
+    hpA_ = fastExpCold(-2.f * kPi * 80.f / fs_);
 
     // Détecteur et lissage de porte (side-chain sur entrée propre)
-    gateDetAtk_ = 1.f - std::exp(-1.f / (0.002f * fs_));      // ~2 ms
-    gateDetRel_ = 1.f - std::exp(-1.f / (0.060f * fs_));      // ~60 ms
-    gateAtk_ = 1.f - std::exp(-1.f / (0.003f * fs_));         // ~3 ms
-    gateRel_ = 1.f - std::exp(-1.f / (0.040f * fs_));         // ~40 ms
+    gateDetAtk_ = 1.f - fastExpCold(-1.f / (0.002f * fs_));      // ~2 ms
+    gateDetRel_ = 1.f - fastExpCold(-1.f / (0.060f * fs_));      // ~60 ms
+    gateAtk_ = 1.f - fastExpCold(-1.f / (0.003f * fs_));         // ~3 ms
+    gateRel_ = 1.f - fastExpCold(-1.f / (0.040f * fs_));         // ~40 ms
 
     // Exciter HP ~3.2 kHz
-    excA_ = 1.f - std::exp(-2.f * kPi * 3200.f / fs_);
-    // Tape head bump LPF ~80 Hz
-    tapeBumpA_ = 1.f - std::exp(-2.f * kPi * 80.f / fs_);
+    excA_ = 1.f - fastExpCold(-2.f * kPi * 3200.f / fs_);
+    // Tape head bump LPF ~80 Hz + side width-boost LPF ~120 Hz (keeps sub-bass tight)
+    tapeBumpA_ = 1.f - fastExpCold(-2.f * kPi * 80.f / fs_);
+    sideLpA_ = 1.f - fastExpCold(-2.f * kPi * 120.f / fs_);
     // Touch smoothing ~5 ms (évite tout pop au relâchement)
-    touchSmoothA_ = 1.f - std::exp(-1.f / (0.005f * fs_));
+    touchSmoothA_ = 1.f - fastExpCold(-1.f / (0.005f * fs_));
     wowInc16_ = (0.15f * 16.f) / fs_;
+    flutterInc16_ = (1.13f * 16.f) / fs_;
 
     // Défauts synchronisés avec Preset 0 CLEAN
     static const int32_t kDefaults[kNumParams] = {0, 22, 0, 0, 68, 15, 41, 0};
@@ -279,7 +291,7 @@ class CRADOSSE_HIDDEN Fx {
       tapeBumpZ_[c] = 0.f;
       distU1_[c] = distZ_[c] = distFb_[c] = 0.f;
       held_[c] = oldHeld_[c] = 0.f;
-      vintagePre_[c] = vintagePost_[c] = 0.f;
+      vintagePre_[c] = vintagePost_[c] = vintagePost2_[c] = 0.f;
       satInterp_[c].reset();
       excInterp_[c].reset();
       for (int t=0;t<3;++t) satDec_[t][c].reset();
@@ -314,7 +326,9 @@ class CRADOSSE_HIDDEN Fx {
     sampleTick_ = 0U;
     gateDet_ = 0.f;
     gateEnv_ = agOn_ ? 0.f : 1.f;
+    sideLpZ_ = 0.f;
     wowPhase_ = 0.f;
+    flutterPhase_ = 0.f;
     wow_ = 1.f;
     // Préserve touchActive_ / touchX_ / touchY_ si le doigt est maintenu sur le pad
     touchEnv_ = 0.f;
@@ -412,17 +426,21 @@ class CRADOSSE_HIDDEN Fx {
       float s1 = sClean1;
       agIn_ += agA_ * (0.5f * (sClean0 * sClean0 + sClean1 * sClean1) - agIn_);
 
-      // XY morph 2D lissé (~5 ms) : anti-pop sur activation et relâchement du pad
-      touchEnv_ += touchSmoothA_ * ((touchActive_ ? 1.f : 0.f) - touchEnv_);
-      touchSmoothX_ += touchSmoothA_ * (touchX_ - touchSmoothX_);
-      touchSmoothY_ += touchSmoothA_ * (touchY_ - touchSmoothY_);
-      if (touchEnv_ > 0.0005f) {
-        const float yBoost = 1.f + 0.08f * touchSmoothY_ * touchEnv_;
-        s0 *= yBoost;
-        s1 *= yBoost;
-        const float touchEdge = 0.04f * touchSmoothX_ * touchEnv_;
-        s0 += touchEdge * fast_tanh(s0 * 3.f);
-        s1 += touchEdge * fast_tanh(s1 * 3.f);
+      // XY morph 2D lissé (~5 ms) : 0 coût CPU en mode Insert (touch inactif)
+      if (touchActive_ || touchEnv_ > 0.0005f) {
+        touchEnv_ += touchSmoothA_ * ((touchActive_ ? 1.f : 0.f) - touchEnv_);
+        touchSmoothX_ += touchSmoothA_ * (touchX_ - touchSmoothX_);
+        touchSmoothY_ += touchSmoothA_ * (touchY_ - touchSmoothY_);
+        if (touchEnv_ > 0.0005f) {
+          const float yBoost = 1.f + 0.08f * touchSmoothY_ * touchEnv_;
+          s0 *= yBoost;
+          s1 *= yBoost;
+          const float touchEdge = 0.04f * touchSmoothX_ * touchEnv_;
+          s0 += touchEdge * fast_tanh(s0 * 3.f);
+          s1 += touchEdge * fast_tanh(s1 * 3.f);
+        } else {
+          touchEnv_ = 0.f;
+        }
       }
 
       // lissage coefficients et gains (uniquement sur étages actifs ou en fondu : OPT-04)
@@ -474,13 +492,15 @@ class CRADOSSE_HIDDEN Fx {
       if (satFade_ > 0.001f && (tick & 7U) == 0U && satG_ != normDrive_) {
         updateSatNorms();
       }
-      // OPT-06 : phase wow continue, calcul trig uniquement quand TAPE est actif
+      // OPT-06 : phase wow+flutter continue, calcul trig uniquement quand TAPE est actif
       if ((tick & 15U) == 0U) {
         if (satFade_ > 0.001f && (type_ == kTape || typePrev_ == kTape)) {
-          wow_ = 1.f + 0.008f * fastSin2Pi(wowPhase_);
+          wow_ = 1.f + 0.008f * fastSin2Pi(wowPhase_) + 0.0025f * fastSin2Pi(flutterPhase_);
         }
         wowPhase_ += wowInc16_;
         if (wowPhase_ >= 1.f) wowPhase_ -= 1.f;
+        flutterPhase_ += flutterInc16_;
+        if (flutterPhase_ >= 1.f) flutterPhase_ -= 1.f;
       }
 
       // stage fades
@@ -569,7 +589,11 @@ class CRADOSSE_HIDDEN Fx {
           cachedRms_ = std::sqrt(rmsEnv_ + 1e-12f);
         }
         const float det = peak * (1.f - compAmtN_ * 0.5f) + cachedRms_ * (compAmtN_ * 0.5f);
-        env_ += (det > env_ ? atk_ : rel_) * (det - env_);
+        // Auto-attack (souple à bas COMP, vif à fort COMP) + auto-release dépendant du programme
+        const float dynAtk = atk_ * (0.45f + 0.85f * compAmtN_);
+        const float crest = clampf(1.f - cachedRms_ / (env_ + 1e-4f), 0.f, 1.f);
+        const float dynRel = rel_ * (0.55f + 0.75f * crest);
+        env_ += (det > env_ ? dynAtk : dynRel) * (det - env_);
 
         if (updateDetector) {
           // Soft-knee 6 dB (1 octave log2) C1 continu autour du seuil
@@ -650,8 +674,11 @@ class CRADOSSE_HIDDEN Fx {
         }
         vintagePost_[0] += vintageA_ * (cMid - vintagePost_[0]);
         vintagePost_[1] += vintageA_ * (cSide - vintagePost_[1]);
-        cMid += vintageMix_ * (vintagePost_[0] - cMid);
-        cSide += vintageMix_ * (vintagePost_[1] - cSide);
+        // 2e pôle doux de reconstruction analogique (12 dB/oct sur scènes vintage 8-11)
+        vintagePost2_[0] += vintageA_ * (vintagePost_[0] - vintagePost2_[0]);
+        vintagePost2_[1] += vintageA_ * (vintagePost_[1] - vintagePost2_[1]);
+        cMid += vintageMix_ * (vintagePost2_[0] - cMid);
+        cSide += vintageMix_ * (vintagePost2_[1] - cSide);
         const float midMix = crushMix_ * (0.85f + 0.15f * bitsBlend_);
         const float mixedMid = mid + crushFade_ * midMix * (cMid - mid);
         const float mixedSide = side + crushFade_ * crushMix_ * (cSide - side);
@@ -659,14 +686,14 @@ class CRADOSSE_HIDDEN Fx {
         s1 = mixedMid - mixedSide;
       } else if (crusherPrimed_) {
         crusherPrimed_ = false;
-        vintagePre_[0] = vintagePre_[1] = vintagePost_[0] = vintagePost_[1] = 0.f;
+        vintagePre_[0] = vintagePre_[1] = vintagePost_[0] = vintagePost_[1] = vintagePost2_[0] = vintagePost2_[1] = 0.f;
         ph_ = 0.f;
       }
 
       // 5. porte adaptative post-crusher (side-chain sur entrée propre -> silence total sur pauses)
-      const float cleanLvl = std::fabs(sClean0) > std::fabs(sClean1)
-                                 ? std::fabs(sClean0)
-                                 : std::fabs(sClean1);
+      const float absClean0 = std::fabs(sClean0);
+      const float absClean1 = std::fabs(sClean1);
+      const float cleanLvl = absClean0 > absClean1 ? absClean0 : absClean1;
       gateDet_ += (cleanLvl > gateDet_ ? gateDetAtk_ : gateDetRel_) * (cleanLvl - gateDet_);
       float gateTarget = 1.f;
       if (agOn_) {
@@ -684,16 +711,18 @@ class CRADOSSE_HIDDEN Fx {
       s0 *= gateEnv_;
       s1 *= gateEnv_;
 
-      // 6. largeur stéréo dynamique progressive liée à l'activité réelle (100% mono-compatible)
-      {
+      // 6. largeur stéréo dynamique progressive au-dessus de ~120 Hz (basse centrée, 100% mono-compatible)
+      if (s0 != s1 || sideLpZ_ != 0.f) {
         const float mid = 0.5f * (s0 + s1);
+        const float side = 0.5f * (s0 - s1);
+        sideLpZ_ += sideLpA_ * (side - sideLpZ_);
+        const float sideHp = side - sideLpZ_;
         const float activity = clampf(satFade_ * satDriveN_ +
                                       distFade_ * distWet_ * 0.5f +
                                       crushFade_ * crushMix_ * 0.5f, 0.f, 1.f);
-        const float widthBoost = 1.f + 0.12f * activity;
-        const float side = 0.5f * (s0 - s1) * widthBoost;
-        s0 = mid + side;
-        s1 = mid - side;
+        const float sideOut = side + (0.12f * activity) * sideHp;
+        s0 = mid + sideOut;
+        s1 = mid - sideOut;
       }
 
       // 7. AGC lente : lissée au bypass, figée pendant le decay de porte, retour à 1.0 sur vrai silence
@@ -725,6 +754,12 @@ class CRADOSSE_HIDDEN Fx {
         const float excPrev = (typePrev_ == kTube) ? 0.14f : 0.08f;
         const float excCurr = (type_ == kTube) ? 0.14f : 0.08f;
         const float excType = (xf_ >= 1.f) ? excCurr : (excPrev + (excCurr - excPrev) * xf_);
+        // Légère asymétrie d'harmoniques paires en mode TUBE ("air lampe"), impaire en TAPE/TRANS
+        const float tubeBlend = (xf_ >= 1.f)
+                                    ? (type_ == kTube ? 1.f : 0.f)
+                                    : ((typePrev_ == kTube ? 1.f : 0.f) * (1.f - xf_) + (type_ == kTube ? 1.f : 0.f) * xf_);
+        const float excBias = 0.18f * tubeBlend;
+        const float excBiasOff = fast_tanh(excBias);
         const float exc = satFade_ * satDriveN_ * excType;
         excZ_[0] += excA_ * (s0 - excZ_[0]);
         excZ_[1] += excA_ * (s1 - excZ_[1]);
@@ -732,8 +767,10 @@ class CRADOSSE_HIDDEN Fx {
         const float hp1 = s1 - excZ_[1];
         const float em0 = excInterp_[0].mid(hp0), ee0 = excInterp_[0].end();
         const float em1 = excInterp_[1].mid(hp1), ee1 = excInterp_[1].end();
-        s0 += exc * excDec_[0].process(fast_tanh(em0 * 2.5f), fast_tanh(ee0 * 2.5f));
-        s1 += exc * excDec_[1].process(fast_tanh(em1 * 2.5f), fast_tanh(ee1 * 2.5f));
+        s0 += exc * excDec_[0].process(fast_tanh(em0 * 2.5f + excBias) - excBiasOff,
+                                       fast_tanh(ee0 * 2.5f + excBias) - excBiasOff);
+        s1 += exc * excDec_[1].process(fast_tanh(em1 * 2.5f + excBias) - excBiasOff,
+                                       fast_tanh(ee1 * 2.5f + excBias) - excBiasOff);
         s0 += satFade_ * (excDry0 - (hp0 + excZ_[0]));
         s1 += satFade_ * (excDry1 - (hp1 + excZ_[1]));
         excInterp_[0].push(hp0);
@@ -791,13 +828,14 @@ class CRADOSSE_HIDDEN Fx {
   }
 
  private:
-  CRADOSSE_ALWAYS_INLINE void zapAllDenormals() {
+  CRADOSSE_NOINLINE void zapAllDenormals() {
     agIn_ = zapDenormal(agIn_);
     agOut_ = zapDenormal(agOut_);
     env_ = zapDenormal(env_);
     rmsEnv_ = zapDenormal(rmsEnv_);
     gateDet_ = zapDenormal(gateDet_);
     gateEnv_ = zapDenormal(gateEnv_);
+    sideLpZ_ = zapDenormal(sideLpZ_);
     touchEnv_ = zapDenormal(touchEnv_);
     touchSmoothX_ = zapDenormal(touchSmoothX_);
     touchSmoothY_ = zapDenormal(touchSmoothY_);
@@ -835,6 +873,7 @@ class CRADOSSE_HIDDEN Fx {
       satInterp_[c].zap();
       vintagePre_[c] = zapDenormal(vintagePre_[c]);
       vintagePost_[c] = zapDenormal(vintagePost_[c]);
+      vintagePost2_[c] = zapDenormal(vintagePost2_[c]);
       held_[c] = zapDenormal(held_[c]);
       oldHeld_[c] = zapDenormal(oldHeld_[c]);
       distU1_[c] = zapDenormal(distU1_[c]);
@@ -847,14 +886,25 @@ class CRADOSSE_HIDDEN Fx {
     }
   }
 
+  static CRADOSSE_ALWAYS_INLINE float preGainForType(int32_t t) {
+    return (t == kTube) ? 0.25f : ((t == kTape) ? 0.42f : 0.35f);
+  }
+  static CRADOSSE_ALWAYS_INLINE float deGainForType(int32_t t) {
+    return (t == kTube) ? 0.22f : ((t == kTape) ? 0.34f : 0.16f);
+  }
+
   CRADOSSE_ALWAYS_INLINE float preEmphasis(float x, int c) {
     preZ_[c] += preA_ * (x - preZ_[c]);
-    return x + 0.35f * (x - preZ_[c]);
+    const float g = (xf_ >= 1.f) ? preGainForType(type_)
+                                 : (preGainForType(typePrev_) + (preGainForType(type_) - preGainForType(typePrev_)) * xf_);
+    return x + g * (x - preZ_[c]);
   }
 
   CRADOSSE_ALWAYS_INLINE float deEmphasis(float x, int c) {
     deZ_[c] += preA_ * (x - deZ_[c]);
-    return x - 0.25f * (x - deZ_[c]);
+    const float g = (xf_ >= 1.f) ? deGainForType(type_)
+                                 : (deGainForType(typePrev_) + (deGainForType(type_) - deGainForType(typePrev_)) * xf_);
+    return x - g * (x - deZ_[c]);
   }
 
   CRADOSSE_ALWAYS_INLINE float dcBlock(float x, int slot, int c) {
@@ -864,7 +914,7 @@ class CRADOSSE_HIDDEN Fx {
     return y;
   }
 
-  CRADOSSE_ALWAYS_INLINE float satCore(int32_t type, float x, int c, float wow) {
+  inline float satCore(int32_t type, float x, int c, float wow) {
     float y;
     const float mid = satInterp_[c].mid(x);
     const float end = satInterp_[c].end();
@@ -901,9 +951,10 @@ class CRADOSSE_HIDDEN Fx {
     return a + (b - a) * xf_;
   }
 
-  CRADOSSE_ALWAYS_INLINE float distort(float x, int c) {
-    // Feedback interne stable dans la boucle de distorsion (|G_loop| < 1)
-    const float u = x * distG_ + 0.28f * distFb_[c];
+  inline float distort(float x, int c) {
+    // Feedback interne progressif et contractif dans la boucle de distorsion (|G_loop| < 0.30)
+    const float fbAmt = 0.12f + 0.18f * distWet_;
+    const float u = x * distG_ + fbAmt * distFb_[c];
     const float u1 = distU1_[c];
     const float du = u - u1;
     float y;
@@ -940,7 +991,7 @@ class CRADOSSE_HIDDEN Fx {
   }
 
 
-  CRADOSSE_ALWAYS_INLINE void updateSatNorms() {
+  CRADOSSE_NOINLINE void updateSatNorms() {
     normDrive_ = satG_;
     const float g = satG_ > 0.01f ? satG_ : 0.01f;
     const float posT = fast_tanh(g);
@@ -1000,7 +1051,7 @@ class CRADOSSE_HIDDEN Fx {
     if (p_[kSatDrive] != cachedSatDrive_) {
       cachedSatDrive_ = p_[kSatDrive];
       const float fcTape = 20000.f - 12000.f * sd;
-      tapeAT_ = clampf(1.f - std::exp(-2.f * kPi * fcTape / fs_), 0.f, 1.f);
+      tapeAT_ = clampf(1.f - fastExpCold(-2.f * kPi * fcTape / fs_), 0.f, 1.f);
     }
 
     const float dd = p_[kDistDrive] * 0.01f;
@@ -1009,8 +1060,8 @@ class CRADOSSE_HIDDEN Fx {
     distWetT_ = clampf(dd * (2.f - dd), 0.f, 1.f);  // courbe progressive jusqu'à 100% wet
     if (p_[kDistTone] != cachedDistTone_) {
       cachedDistTone_ = p_[kDistTone];
-      const float fcDist = 500.f * std::pow(32.f, p_[kDistTone] * 0.01f);
-      distAT_ = clampf(1.f - std::exp(-2.f * kPi * fcDist / fs_), 0.f, 1.f);
+      const float fcDist = 500.f * fastExp2Cold(5.f * p_[kDistTone] * 0.01f);
+      distAT_ = clampf(1.f - fastExpCold(-2.f * kPi * fcDist / fs_), 0.f, 1.f);
     }
 
     const float amt = p_[kCompAmt] * 0.01f;
@@ -1023,9 +1074,9 @@ class CRADOSSE_HIDDEN Fx {
       const float ratio = 4.f + 16.f * amt;
       invRatioT_ = 1.f / ratio;
       const float thDb = -8.f - 32.f * amt;
-      thT_ = std::pow(10.f, thDb * 0.05f);
+      thT_ = fastExp2Cold(thDb * 0.166096405f);
       const float mkDb = clampf(-thDb * (1.f - invRatioT_) * 0.45f, 0.f, 15.f);
-      compMakeupT_ = std::pow(10.f, mkDb * 0.05f);
+      compMakeupT_ = fastExp2Cold(mkDb * 0.166096405f);
     }
 
     // crusher : free rate ou tempo-synced sur harmoniques musicales audibles
@@ -1047,7 +1098,7 @@ class CRADOSSE_HIDDEN Fx {
       } else {
         invStep_ = 1.f / (1.f + 47.f * r * r);
       }
-      vintageAT_ = profile.hz > 0.f ? 1.f - std::exp(-2.f * kPi * profile.bandwidth * invStep_) : 1.f;
+      vintageAT_ = profile.hz > 0.f ? 1.f - fastExpCold(-2.f * kPi * profile.bandwidth * invStep_) : 1.f;
     }
     const int32_t bits = clampi(sceneBits_, 2, 16);
     if (bits != activeBits_) {
@@ -1112,7 +1163,7 @@ class CRADOSSE_HIDDEN Fx {
   float compFade_ = 0.f;
 
   float vintageMix_ = 0.f, vintageMixT_ = 0.f, vintageA_ = 1.f, vintageAT_ = 1.f;
-  float vintagePre_[2] = {}, vintagePost_[2] = {};
+  float vintagePre_[2] = {}, vintagePost_[2] = {}, vintagePost2_[2] = {};
   bool crushOn_ = false, bitsOn_ = false;
   int32_t sceneBits_ = 16;
   float invStep_ = 1.f, ph_ = 0.f;
@@ -1154,7 +1205,9 @@ class CRADOSSE_HIDDEN Fx {
   float excZ_[2] = {0.f, 0.f};
 
   float scX1_[2] = {0.f, 0.f}, scY1_[2] = {0.f, 0.f};
+  float sideLpA_ = 0.015f, sideLpZ_ = 0.f;
   float wowPhase_ = 0.f, wowInc16_ = 0.00005f, wow_ = 1.f;
+  float flutterPhase_ = 0.f, flutterInc16_ = 0.00038f;
   float outDcX_[2] = {0.f, 0.f}, outDcY_[2] = {0.f, 0.f};
 };
 

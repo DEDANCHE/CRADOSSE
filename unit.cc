@@ -39,7 +39,7 @@ struct SeqWriteGuard {
 };
 
 // 20 presets, 5 banques de 4. Colonnes : DRIVE TYPE DIST TONE COMP MIX RATE
-struct Scene { const char* name; const char* edited; int32_t values[7]; int32_t bits; };
+struct Scene { const char* name; const char* edited; uint8_t values[7]; uint8_t bits; };
 #define SCENE(name, bits, ...) {#name, #name "*", {__VA_ARGS__}, bits}
 static const Scene kScenes[] = {
   SCENE(CLEAN, 16, 22, 0, 0, 68, 15, 41, 0),
