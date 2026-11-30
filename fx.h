@@ -142,13 +142,31 @@ static CRADOSSE_ALWAYS_INLINE float fast_tanh(float x) {
   return x * (27.f + x2) / (27.f + 9.f * x2);
 }
 
-// 2x midpoint interpolation followed by a symmetric 9-tap half-band FIR.
-// Zero taps omitted; two base-rate samples of decimator group delay.
+// 2x cubic 4-tap half-band interpolation (-1, 9, 9, -1)/16 followed by a symmetric
+// 9-tap half-band FIR decimator: 1 sample (interp) + 2 samples (decimator) = 3 samples delay.
 struct CRADOSSE_HIDDEN Delay2 {
   float z1=0.f, z2=0.f;
   CRADOSSE_ALWAYS_INLINE float process(float x) { const float y=z2; z2=z1; z1=x; return y; }
   CRADOSSE_ALWAYS_INLINE void reset() { z1=z2=0.f; }
   CRADOSSE_ALWAYS_INLINE void zap() { z1=zapDenormal(z1); z2=zapDenormal(z2); }
+};
+
+struct CRADOSSE_HIDDEN Delay3 {
+  float z1=0.f, z2=0.f, z3=0.f;
+  CRADOSSE_ALWAYS_INLINE float process(float x) { const float y=z3; z3=z2; z2=z1; z1=x; return y; }
+  CRADOSSE_ALWAYS_INLINE void reset() { z1=z2=z3=0.f; }
+  CRADOSSE_ALWAYS_INLINE void zap() { z1=zapDenormal(z1); z2=zapDenormal(z2); z3=zapDenormal(z3); }
+};
+
+struct CRADOSSE_HIDDEN Interp2x {
+  float x1=0.f, x2=0.f, x3=0.f;
+  CRADOSSE_ALWAYS_INLINE void reset() { x1=x2=x3=0.f; }
+  CRADOSSE_ALWAYS_INLINE void zap() { x1=zapDenormal(x1); x2=zapDenormal(x2); x3=zapDenormal(x3); }
+  CRADOSSE_ALWAYS_INLINE float mid(float x0) const {
+    return 0.0625f * (9.f * (x1 + x2) - (x0 + x3));
+  }
+  CRADOSSE_ALWAYS_INLINE float end() const { return x1; }
+  CRADOSSE_ALWAYS_INLINE void push(float x0) { x3=x2; x2=x1; x1=x0; }
 };
 
 static CRADOSSE_ALWAYS_INLINE float quantize(float x, int32_t bits, float noise, bool asym) {
@@ -216,6 +234,8 @@ class CRADOSSE_HIDDEN Fx {
 
     // Exciter HP ~3.2 kHz
     excA_ = 1.f - std::exp(-2.f * kPi * 3200.f / fs_);
+    // Tape head bump LPF ~80 Hz
+    tapeBumpA_ = 1.f - std::exp(-2.f * kPi * 80.f / fs_);
     // Touch smoothing ~5 ms (évite tout pop au relâchement)
     touchSmoothA_ = 1.f - std::exp(-1.f / (0.005f * fs_));
     wowInc16_ = (0.15f * 16.f) / fs_;
@@ -256,10 +276,12 @@ class CRADOSSE_HIDDEN Fx {
     for (int c = 0; c < 2; ++c) {
       dcX1_[0][c] = dcX1_[1][c] = dcY1_[0][c] = dcY1_[1][c] = 0.f;
       tapeZ_[c] = 0.f;
+      tapeBumpZ_[c] = 0.f;
       distU1_[c] = distZ_[c] = distFb_[c] = 0.f;
       held_[c] = oldHeld_[c] = 0.f;
       vintagePre_[c] = vintagePost_[c] = 0.f;
-      satPrev_[c] = excPrev_[c] = 0.f;
+      satInterp_[c].reset();
+      excInterp_[c].reset();
       for (int t=0;t<3;++t) satDec_[t][c].reset();
       excDec_[c].reset();
       excDry_[c].reset();
@@ -505,8 +527,8 @@ class CRADOSSE_HIDDEN Fx {
         xf_ = 1.f;
         pendingTypeValid_ = false;
         if (satStateLive_) for (int c = 0; c < 2; ++c) {
-          preZ_[c] = deZ_[c] = tapeZ_[c] = 0.f;
-          satPrev_[c] = 0.f;
+          preZ_[c] = deZ_[c] = tapeZ_[c] = tapeBumpZ_[c] = 0.f;
+          satInterp_[c].reset();
           for (int t=0;t<3;++t) satDec_[t][c].reset();
           dcX1_[0][c] = dcX1_[1][c] = dcY1_[0][c] = dcY1_[1][c] = 0.f;
         }
@@ -550,8 +572,14 @@ class CRADOSSE_HIDDEN Fx {
         env_ += (det > env_ ? atk_ : rel_) * (det - env_);
 
         if (updateDetector) {
-          if (env_ > th_ && invRatio_ != 1.f) {
-            cachedTargetGain_ = clampf(fastPowf(env_ / th_, invRatio_ - 1.f), 0.f, 1.f);
+          // Soft-knee 6 dB (1 octave log2) C1 continu autour du seuil
+          if (invRatio_ != 1.f && env_ > th_ * 0.70710678f) {
+            const float xOct = fastLog2f(env_ / th_);
+            const float slope = invRatio_ - 1.f;
+            const float redOct = (xOct >= 0.5f)
+                                     ? (xOct * slope)
+                                     : (0.5f * (xOct + 0.5f) * (xOct + 0.5f) * slope);
+            cachedTargetGain_ = clampf(fastExp2f(redOct), 0.f, 1.f);
           } else {
             cachedTargetGain_ = 1.f;
           }
@@ -642,8 +670,11 @@ class CRADOSSE_HIDDEN Fx {
       gateDet_ += (cleanLvl > gateDet_ ? gateDetAtk_ : gateDetRel_) * (cleanLvl - gateDet_);
       float gateTarget = 1.f;
       if (agOn_) {
-        const float driveNorm = (satG_ - 0.1f) * (1.f / 15.f) + (distG_ - 1.f) * (1.f / 39.f);
-        const float gateTh = 0.002f + 0.010f * clampf(driveNorm, 0.f, 1.f);
+        const float distNorm = (distG_ - 1.f) * (1.f / 39.f);
+        const float crushNoise = crushFade_ * crushMix_;
+        // Seuil bas (-62 dBFS) pour préserver les queues de reverb/delay en FX4,
+        // relevé seulement quand DIST ou le crusher génère un plancher de bruit.
+        const float gateTh = 0.0008f + 0.0030f * clampf(distNorm, 0.f, 1.f) + 0.0060f * crushNoise;
         if (gateDet_ <= gateTh) {
           const float r = gateDet_ / gateTh;
           gateTarget = r * r;
@@ -673,10 +704,10 @@ class CRADOSSE_HIDDEN Fx {
           cachedTargetAg_ = 1.f;
         } else if (gateEnv_ > 0.5f) {
           if (agIn_ > 1e-7f && agOut_ > 1e-9f) {
-            // Clamp in the power domain before division and square root.
-            if (agIn_ <= agOut_ * 0.0625f) cachedTargetAg_ = 0.25f;
-            else if (agIn_ >= agOut_ * 4.f) cachedTargetAg_ = 2.f;
-            else cachedTargetAg_ = clampf(std::sqrt(agIn_ / agOut_), 0.25f, 2.f);
+            // Clamp in the power domain before division and square root (bus range -9..+4.3 dB).
+            if (agIn_ <= agOut_ * 0.1225f) cachedTargetAg_ = 0.35f;
+            else if (agIn_ >= agOut_ * 2.7225f) cachedTargetAg_ = 1.65f;
+            else cachedTargetAg_ = clampf(std::sqrt(agIn_ / agOut_), 0.35f, 1.65f);
           } else {
             cachedTargetAg_ = 1.f;
           }
@@ -699,15 +730,19 @@ class CRADOSSE_HIDDEN Fx {
         excZ_[1] += excA_ * (s1 - excZ_[1]);
         const float hp0 = s0 - excZ_[0];
         const float hp1 = s1 - excZ_[1];
-        s0 += exc * excDec_[0].process(fast_tanh((hp0 + excPrev_[0]) * 1.25f), fast_tanh(hp0 * 2.5f));
-        s1 += exc * excDec_[1].process(fast_tanh((hp1 + excPrev_[1]) * 1.25f), fast_tanh(hp1 * 2.5f));
+        const float em0 = excInterp_[0].mid(hp0), ee0 = excInterp_[0].end();
+        const float em1 = excInterp_[1].mid(hp1), ee1 = excInterp_[1].end();
+        s0 += exc * excDec_[0].process(fast_tanh(em0 * 2.5f), fast_tanh(ee0 * 2.5f));
+        s1 += exc * excDec_[1].process(fast_tanh(em1 * 2.5f), fast_tanh(ee1 * 2.5f));
         s0 += satFade_ * (excDry0 - (hp0 + excZ_[0]));
         s1 += satFade_ * (excDry1 - (hp1 + excZ_[1]));
-        excPrev_[0] = hp0; excPrev_[1] = hp1;
+        excInterp_[0].push(hp0);
+        excInterp_[1].push(hp1);
       } else if (!satOn_ && excStateLive_) {
         excStateLive_ = false;
         for (int c = 0; c < 2; ++c) {
-          excZ_[c] = excPrev_[c] = 0.f;
+          excZ_[c] = 0.f;
+          excInterp_[c].reset();
           excDec_[c].reset();
         }
       }
@@ -783,6 +818,7 @@ class CRADOSSE_HIDDEN Fx {
       dcY1_[0][c] = zapDenormal(dcY1_[0][c]);
       dcY1_[1][c] = zapDenormal(dcY1_[1][c]);
       tapeZ_[c] = zapDenormal(tapeZ_[c]);
+      tapeBumpZ_[c] = zapDenormal(tapeBumpZ_[c]);
       distZ_[c] = zapDenormal(distZ_[c]);
       distFb_[c] = zapDenormal(distFb_[c]);
       hpY1_[c] = zapDenormal(hpY1_[c]);
@@ -790,13 +826,13 @@ class CRADOSSE_HIDDEN Fx {
       deZ_[c] = zapDenormal(deZ_[c]);
       scY1_[c] = zapDenormal(scY1_[c]);
       excZ_[c] = zapDenormal(excZ_[c]);
-      excPrev_[c] = zapDenormal(excPrev_[c]);
+      excInterp_[c].zap();
       for (int t=0;t<3;++t) satDec_[t][c].zap();
       excDec_[c].zap();
       excDry_[c].zap();
       satDry_[c].zap();
       finalDryA_[c].zap(); finalDryB_[c].zap();
-      satPrev_[c] = zapDenormal(satPrev_[c]);
+      satInterp_[c].zap();
       vintagePre_[c] = zapDenormal(vintagePre_[c]);
       vintagePost_[c] = zapDenormal(vintagePost_[c]);
       held_[c] = zapDenormal(held_[c]);
@@ -830,33 +866,38 @@ class CRADOSSE_HIDDEN Fx {
 
   CRADOSSE_ALWAYS_INLINE float satCore(int32_t type, float x, int c, float wow) {
     float y;
-    const float mid = 0.5f * (x + satPrev_[c]);
+    const float mid = satInterp_[c].mid(x);
+    const float end = satInterp_[c].end();
     switch (type) {
       case kTube: {
-        y = ((satDec_[0][c].process(fast_tanh(satG_ * mid + tubeBias_), fast_tanh(satG_ * x + tubeBias_))) - tubeOff_) * tubeNorm_;
+        y = ((satDec_[0][c].process(fast_tanh(satG_ * mid + tubeBias_), fast_tanh(satG_ * end + tubeBias_))) - tubeOff_) * tubeNorm_;
         y = dcBlock(y, 0, c);
         break;
       }
       case kTape: {
-        y = satDec_[1][c].process(fast_tanh(satG_ * mid * wow), fast_tanh(satG_ * x * wow)) * satNorm_;
-        tapeZ_[c] += tapeA_ * (y - tapeZ_[c]);
-        y = tapeZ_[c];
+        y = satDec_[1][c].process(fast_tanh(satG_ * mid * wow), fast_tanh(satG_ * end * wow)) * satNorm_;
+        // Compression magnétique HF dynamique + head bump ~80 Hz (+1.5 dB max)
+        const float dynTapeA = tapeA_ * (1.f - 0.25f * clampf(std::fabs(y), 0.f, 1.f));
+        tapeZ_[c] += dynTapeA * (y - tapeZ_[c]);
+        tapeBumpZ_[c] += tapeBumpA_ * (tapeZ_[c] - tapeBumpZ_[c]);
+        y = tapeZ_[c] + (0.18f * satDriveN_) * tapeBumpZ_[c];
         break;
       }
-      default:
-        y = (x >= 0.f) ? fast_tanh(satG_ * x) : 0.85f * fast_tanh(satG_ * 2.f * x);
-        const float m = mid >= 0.f ? fast_tanh(satG_ * mid) : 0.85f * fast_tanh(satG_ * 2.f * mid);
-        y = dcBlock(satDec_[2][c].process(m, y), 1, c) * transNorm_;
+      default: {
+        const float e = (end >= 0.f) ? fast_tanh(satG_ * end) : 0.85f * fast_tanh(satG_ * 2.f * end);
+        const float m = (mid >= 0.f) ? fast_tanh(satG_ * mid) : 0.85f * fast_tanh(satG_ * 2.f * mid);
+        y = dcBlock(satDec_[2][c].process(m, e), 1, c) * transNorm_;
         break;
+      }
     }
     return y;
   }
 
   CRADOSSE_ALWAYS_INLINE float saturate(float x, int c, float wow) {
-    if (xf_ >= 1.f) { const float y = satCore(type_, x, c, wow); satPrev_[c] = x; return y; }
+    if (xf_ >= 1.f) { const float y = satCore(type_, x, c, wow); satInterp_[c].push(x); return y; }
     const float a = satCore(typePrev_, x, c, wow);
     const float b = satCore(type_, x, c, wow);
-    satPrev_[c] = x;
+    satInterp_[c].push(x);
     return a + (b - a) * xf_;
   }
 
@@ -907,7 +948,7 @@ class CRADOSSE_HIDDEN Fx {
     const float negTrans = 0.85f * fast_tanh(2.f * g);
     const float maxTrans = posT > negTrans ? posT : negTrans;
     transNorm_ = 1.f / (maxTrans > 0.01f ? maxTrans : 0.01f);
-    tubeBias_ = kTubeBias * (0.6f + 0.8f * (satG_ * (1.f / 15.f)));
+    tubeBias_ = kTubeBias * (0.45f + 0.95f * (satG_ * (1.f / 15.f)));
     tubeOff_ = fast_tanh(tubeBias_);
     const float pos = fast_tanh(satG_ + tubeBias_) - tubeOff_;
     const float neg = tubeOff_ + fast_tanh(satG_ - tubeBias_);
@@ -918,7 +959,7 @@ class CRADOSSE_HIDDEN Fx {
   void clearTypeState(int32_t type) {
     for (int c = 0; c < 2; ++c) {
       satDec_[type][c].reset();
-      if (type == kTape) tapeZ_[c] = 0.f;
+      if (type == kTape) { tapeZ_[c] = 0.f; tapeBumpZ_[c] = 0.f; }
       else { const int slot = type == kTube ? 0 : 1; dcX1_[slot][c] = dcY1_[slot][c] = 0.f; }
     }
   }
@@ -1047,6 +1088,7 @@ class CRADOSSE_HIDDEN Fx {
   float tapeA_ = 0.5f, tapeAT_ = 0.5f, dcR_ = 0.999f, dcOutR_ = 0.99935f;
   float dcX1_[2][2] = {{0.f, 0.f}, {0.f, 0.f}}, dcY1_[2][2] = {{0.f, 0.f}, {0.f, 0.f}};
   float tapeZ_[2] = {0.f, 0.f};
+  float tapeBumpA_ = 0.01f, tapeBumpZ_[2] = {0.f, 0.f};
   float satFade_ = 0.f;
 
   bool distOn_ = false;
@@ -1089,10 +1131,10 @@ class CRADOSSE_HIDDEN Fx {
   float cachedCrushTempo_ = -1.f;
   bool satStateLive_ = false, excStateLive_ = false, distStateLive_ = false, compStateLive_ = false;
   bool cleanSinceReset_ = false;
-  Delay2 excDry_[2], satDry_[2];
-  Delay2 finalDryA_[2], finalDryB_[2];
+  Delay3 excDry_[2], satDry_[2];
+  Delay3 finalDryA_[2], finalDryB_[2];
   Decimator2x satDec_[3][2], excDec_[2];
-  float satPrev_[2] = {0.f, 0.f}, excPrev_[2] = {0.f, 0.f};
+  Interp2x satInterp_[2], excInterp_[2];
   float crushFade_ = 0.f;
   uint32_t ditherState_ = 0U;
   uint32_t sampleTick_ = 0U;

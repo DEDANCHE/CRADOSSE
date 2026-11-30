@@ -1120,11 +1120,83 @@ static bool tapeWowPhaseContinuityTest() {
   return finiteAndBounded(out) && energy(out, 1024) > 0.1;
 }
 
+static bool softKneeCompressorTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 0);
+  fx.setParam(satfx::kDistDrive, 0);
+  fx.setParam(satfx::kCrushRate, 0);
+  fx.setSceneBits(16);
+  fx.setParam(satfx::kCompAmt, 50);  // th = -24 dB (~0.0631), ratio = 12:1
+  fx.setParam(satfx::kCompMix, 100);
+  // Measure steady gain below knee (-34 dB), inside knee at threshold (-24 dB), and above knee (-10 dB)
+  auto measureGain = [&](float amp) {
+    fx.reset();
+    std::vector<float> in(4800 * 2), out(4800 * 2);
+    for (int i = 0; i < 4800; ++i) {
+      in[2 * i] = in[2 * i + 1] = amp * std::sin(2.f * satfx::kPi * 1000.f * i / 48000.f);
+    }
+    fx.process(in.data(), out.data(), 4800);
+    return fx.getCompressorGain();
+  };
+  const float gLow = measureGain(0.02f);    // well below knee -> ~1.0
+  const float gTh  = measureGain(0.075f);   // inside soft knee -> gently < 1.0
+  const float gHi  = measureGain(0.40f);    // well above knee -> firmly compressed
+  return gLow > 0.99f && gTh < 0.98f && gTh > gHi && gHi < 0.65f;
+}
+
+static bool reverbTailGatePreservationTest() {
+  satfx::Fx fx;
+  fx.init(48000.f);
+  fx.setParam(satfx::kSatDrive, 80);  // Hot master bus drive, no crusher
+  fx.setParam(satfx::kSatType, satfx::kTape);
+  fx.setParam(satfx::kDistDrive, 0);
+  fx.setParam(satfx::kCrushRate, 0);
+  fx.setSceneBits(16);
+  std::vector<float> in(9600 * 2), out(9600 * 2);
+  // -50 dBFS reverb tail (0.00316f) must remain open
+  for (int i = 0; i < 9600; ++i) {
+    in[2 * i] = in[2 * i + 1] = 0.00316f * std::sin(2.f * satfx::kPi * 440.f * i / 48000.f);
+  }
+  fx.process(in.data(), out.data(), 9600);
+  const float tailGate = fx.getGateEnv();
+  // Pure silence must still gate shut
+  std::fill(in.begin(), in.end(), 0.f);
+  for (int b = 0; b < 5; ++b) fx.process(in.data(), out.data(), 9600);
+  return finiteAndBounded(out) && tailGate > 0.90f && fx.getGateEnv() < 0.001f;
+}
+
+static bool cubicInterp2xPassbandTest() {
+  satfx::Interp2x interp;
+  satfx::Decimator2x decCubic, decLin;
+  float prev = 0.f;
+  double eIn = 0., eCubic = 0., eLin = 0.;
+  for (int i = 0; i < 4800; ++i) {
+    const float x = 0.5f * std::sin(2.f * satfx::kPi * 12000.f * i / 48000.f);
+    const float yc = decCubic.process(interp.mid(x), interp.end());
+    interp.push(x);
+    const float yl = decLin.process(0.5f * (x + prev), x);
+    prev = x;
+    if (i >= 256) {
+      eIn += x * x;
+      eCubic += yc * yc;
+      eLin += yl * yl;
+    }
+  }
+  const double gainCubic = std::sqrt(eCubic / eIn);
+  const double gainLin = std::sqrt(eLin / eIn);
+  // 4-tap cubic half-band must preserve 12 kHz passband significantly better than linear
+  return gainCubic > 0.90 && gainCubic > gainLin + 0.05;
+}
+
 int main() {
   const struct {
     const char* name;
     bool (*run)();
   } tests[] = {
+    {"Soft-knee 6 dB compressor curve", softKneeCompressorTest},
+    {"FX4 reverb tail gate preservation (-50 dBFS)", reverbTailGatePreservationTest},
+    {"4-tap cubic 2x interpolation passband (12 kHz)", cubicInterp2xPassbandTest},
     {"DSP transition/filter/crusher smoke", smokeTest},
     {"Isolated quantizer double precision oracle", isolatedQuantizerTest},
     {"Exact quantizer half-code ties", quantizerTieTest},
