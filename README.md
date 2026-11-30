@@ -1,8 +1,8 @@
 # CRADOSSE v1.24.0 — NTS-3 genericfx
 
-Custom `genericfx` effect unit for the Korg Nu:Tekt NTS-3 kaoss pad kit,
-built with logue SDK v2. The installable file is `cradosse.nts3unit`.
-It is a user effect unit, not device firmware or a firmware update.
+**CRADOSSE** is a custom stereo 48 kHz `genericfx` unit for the **Korg Nu:Tekt NTS-3 kaoss pad kit** (logue SDK v2), designed as a permanent **Insert / Master Bus colorizer**. It chains 2× oversampled Tube/Tape/Transistor saturation, anti-aliased ADAA distortion, parallel VCA/opto-style bus compression, a mid/side vintage sampler crusher (4–16 bit with classic clock flavors like MPC60, S950, SP-1200, and Mirage), adaptive noise gating, AGC, and a unity-gain soft clipper. It ships with **20 curated presets** across 5 banks, leaves Touchpad X/Y unassigned and immune to raw touch events so other NTS-3 FX slots can be played freely, and maps **DRIVE** to the **FX DEPTH** slider.
+
+The installable file is `cradosse.nts3unit` (user effect unit, not device firmware or a firmware update).
 
 ## Version
 
